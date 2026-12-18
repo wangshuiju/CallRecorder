@@ -1,0 +1,391 @@
+import CoreAudio
+import Foundation
+import IOKit.pwr_mgt
+
+/// 给菜单栏显示用的状态快照。
+struct UIState {
+    var recordingApp: String?
+    var recordingSince: Date?
+    var lastFile: String?
+    var lastDir: URL?          // 上一次录音所在的结果文件夹
+    var warning: String?
+}
+
+/// 通话判定状态机：
+/// - 开始：目标软件的任一进程开始使用麦克风（IsRunningInput = 1）。
+/// - 结束：该软件放开麦克风后，冷却窗口内没有再次使用，判定结束。
+/// 全部由 Core Audio 属性回调驱动，只在冷却期挂一个一次性定时器。
+final class Controller {
+    private let queue = DispatchQueue(label: "callrecorder.controller")
+    private var config: Config               // 正在用的设置；录音期间不变
+    private var latest: Config               // 最新保存的设置，这通录完才换上
+    private var monitor: ProcessMonitor!
+    private var states: [String: AppAudioState] = [:]
+    private var session: Session?
+    private var cooldown: DispatchWorkItem?
+    private var idleSince: Date?             // 进入冷却的时刻，用来算「有效通话时长」
+    private var suppressed = Set<String>()   // 手动停止后，本次通话不再自动录
+    private var ui = UIState()
+    private let sleepGuard = SleepGuard()
+    private var defaultInputListener: AudioObjectPropertyListenerBlock?
+    private var stallCheck: DispatchSourceTimer?   // 只在录音中运行：检测录音设备卡死
+    private static let stallInterval: Double = 10
+    var onUIChange: ((UIState) -> Void)?
+
+    private struct Session {
+        let app: TargetApp
+        let start: Date
+        let dir: URL               // 本次通话的结果文件夹 <根>/YYYY-MM-DD/HH-mm-ss_软件/
+        let recorder: Recorder
+    }
+
+    init(config: Config) { self.config = config; latest = config }
+
+    func start() {
+        queue.async { self.recoverOrphans() }
+        monitor = ProcessMonitor(targets: config.apps, queue: queue) { [weak self] s in self?.handle(s) }
+        monitor.start()
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.followMic() }
+        defaultInputListener = block
+        var addr = CA.address(kAudioHardwarePropertyDefaultInputDevice)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block)
+        Log.info("开始监听：\(config.apps.map { $0.name }.joined(separator: "、"))；冷却 \(Int(config.cooldownSeconds))s")
+    }
+
+    // MARK: - 菜单操作
+
+    func stopCurrent() {
+        queue.async {
+            guard let s = self.session else { return }
+            self.suppressed.insert(s.app.name)
+            Log.info("手动停止：\(s.app.name)，本次通话不再自动录")
+            self.finish(reason: "手动停止")
+        }
+    }
+
+    /// 用户改了设置。正在录音时先记着，这通录完再换上。
+    func apply(_ c: Config) {
+        queue.async {
+            self.latest = c
+            if self.session == nil { self.adoptLatest() } else { Log.info("设置已保存，这通录音结束后生效") }
+        }
+    }
+
+    private func adoptLatest() {
+        let appsChanged = latest.apps != config.apps
+        config = latest
+        if appsChanged {
+            Log.info("开始监听：\(config.apps.map { $0.name }.joined(separator: "、"))")
+            monitor.retarget(config.apps)
+        }
+    }
+
+    /// 退出前同步收尾，保证文件完整。
+    func shutdown() {
+        queue.sync { if self.session != nil { self.finish(reason: "程序退出") } }
+    }
+
+    // MARK: - 状态机
+
+    private func handle(_ s: [String: AppAudioState]) {
+        let desc = s.keys.sorted().map { k in "\(k)[in=\(s[k]!.inputRunning ? 1 : 0) out=\(s[k]!.outputRunning ? 1 : 0)]" }
+        Log.info("状态：" + desc.joined(separator: " "))
+        states = s
+        evaluate()
+    }
+
+    private func evaluate() {
+        for name in suppressed where !(states[name]?.inputRunning ?? false) { suppressed.remove(name) }
+
+        if let s = session {
+            let st = states[s.app.name] ?? AppAudioState()
+            if !st.processObjects.isEmpty { s.recorder.updateProcesses(st.processObjects) }
+            followMic()
+            if st.inputRunning {
+                if cooldown != nil { Log.info("\(s.app.name) 恢复使用麦克风，取消结束计时") }
+                cooldown?.cancel(); cooldown = nil; idleSince = nil
+            } else if cooldown == nil {
+                idleSince = Date()
+                Log.info("\(s.app.name) 放开麦克风，\(Int(config.cooldownSeconds))s 后无恢复则结束")
+                let item = DispatchWorkItem { [weak self] in self?.cooldown = nil; self?.finish(reason: "冷却到期") }
+                cooldown = item
+                queue.asyncAfter(deadline: .now() + config.cooldownSeconds, execute: item)
+            }
+            return
+        }
+        if let app = config.apps.first(where: { states[$0.name]?.inputRunning == true && !suppressed.contains($0.name) }) {
+            begin(app)
+        }
+    }
+
+    /// 只在软件确实在用某个输入设备时跟随它。
+    /// 软件放开麦克风（冷却期）时它的输入设备列表为空，这时保持原麦克风不动：
+    /// 否则会退回系统默认输入，把用户正在听歌的蓝牙耳机拉进 HFP 通话模式。
+    private func followMic() {
+        guard let s = session else { return }
+        let objs = states[s.app.name]?.processObjects ?? []
+        guard !Recorder.appInputs(objs).isEmpty else { return }
+        let mic = Recorder.pickMic(for: objs)
+        if mic != s.recorder.micDevice { s.recorder.switchMic(to: mic) }
+    }
+
+    private func begin(_ app: TargetApp) {
+        let now = Date()
+        let dir = Naming.sessionDir(root: config.rootURL, start: now, app: app.name)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let temp = dir.appendingPathComponent(Naming.segmentsDir)
+            let rec = Recorder(segmentDir: temp, segmentSeconds: config.segmentMinutes * 60, bitrate: config.bitrate,
+                               processObjects: states[app.name]?.processObjects ?? [])
+            try rec.start()
+            session = Session(app: app, start: now, dir: dir, recorder: rec)
+            sleepGuard.hold(reason: "CallRecorder is recording a call (\(app.bundleID))")
+            startStallCheck(rec)
+            ui.recordingApp = app.name
+            ui.recordingSince = now
+            Log.info("开始录音：\(app.name) -> \(temp.path)")
+        } catch {
+            ui.warning = "录音启动失败：\(error)"
+            Log.error("开始录音失败：\(error)")
+        }
+        publish()
+    }
+
+    /// 录音设备卡死检测（实测：录音器和别的程序同时启动同一个麦克风时，聚合设备可能长时间不出数据，
+    /// 对方程序也跟着卡住；销毁聚合设备后两边都恢复）。每 10 秒看一次帧数有没有前进，没前进就重建聚合设备。
+    private func startStallCheck(_ rec: Recorder) {
+        var last: Int64 = 0   // 开录 10 秒还一帧没有也算卡死
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + Controller.stallInterval, repeating: Controller.stallInterval)
+        t.setEventHandler { [weak self] in
+            guard let self, self.session?.recorder === rec else { return }
+            let now = rec.framesWritten
+            if now == last { rec.restartIO() }
+            last = now
+        }
+        t.resume()
+        stallCheck = t
+    }
+
+    private func finish(reason: String) {
+        stallCheck?.cancel(); stallCheck = nil
+        cooldown?.cancel(); cooldown = nil
+        let activeEnd = idleSince ?? Date()
+        idleSince = nil
+        guard let s = session else { return }
+        session = nil
+        defer { adoptLatest() }
+        sleepGuard.release()
+        ui.recordingApp = nil
+        ui.recordingSince = nil
+        let r = s.recorder.stop()
+        let end = Date()
+        let seconds = r.seconds
+        let active = activeEnd.timeIntervalSince(s.start)   // 不含冷却尾巴
+        // 误触发按「实际写进文件的音频」判断，不按事件时间：录音设备没出数据时（实测设备抢占卡住），
+        // 事件时间可能很长，文件里却几乎没有音频。实际音频 = 文件时长 - 冷却尾巴（冷却期也在写）。
+        let tail = max(0, end.timeIntervalSince(activeEnd))
+        let audioActive = max(0, seconds - tail)
+        Log.info("停止录音（\(reason)）：\(s.app.name) 文件时长 \(Int(seconds))s 有效通话 \(Int(active))s 峰值 麦克风=\(Naming.db(r.micPeak)) 对方=\(Naming.db(r.remotePeak)) 丢弃帧=\(r.droppedFrames)")
+        if audioActive < config.minDurationSeconds {
+            discard(s.dir, reason: String(format: "实际音频 %.1fs（文件 %.1fs，冷却尾巴 %.1fs，事件时长 %.0fs）", audioActive, seconds, tail, active))
+            publish()
+            return
+        }
+        if r.remotePeak == 0 && seconds > 30 {
+            ui.warning = "没有录到对方的声音：请检查「系统音频录制」权限"
+        } else {
+            ui.warning = nil
+        }
+        save(dir: s.dir, app: s.app, start: s.start, end: end, active: active, result: r, reason: reason)
+        publish()
+    }
+
+    /// 结果文件夹里的分段目录 → 合并成正式 m4a（不重新编码）→ 删除分段 → 写 sidecar json → 触发回调。
+    /// 所有产物都在同一个结果文件夹里。
+    private func save(dir: URL, app: TargetApp, start: Date, end: Date, active: Double?, result r: Recorder.Result?, reason: String) {
+        let temp = dir.appendingPathComponent(Naming.segmentsDir)
+        let staging = dir.appendingPathComponent(".合并中.m4a")
+        let fm = FileManager.default
+        let mixed = fm.fileExists(atPath: temp.appendingPathComponent(SegmentWriter.mixedMark).path)
+        let seconds: Double
+        do {
+            seconds = try Remux.mergeSegments(in: temp, to: staging)
+        } catch RecorderError.noAudio {
+            discard(dir, reason: "实际音频 0s（分段里没有任何音频）")
+            return
+        } catch {
+            Log.error("合并分段失败，保留原始分段目录 \(temp.path)：\(error)")
+            return
+        }
+        // 异常退出后恢复的录音没有冷却信息，按合并后的实际时长判断
+        if active == nil, seconds < config.minDurationSeconds {
+            discard(dir, reason: String(format: "恢复出的实际音频 %.1fs", seconds))
+            return
+        }
+        let finalURL = Naming.uniqueURL(dir: dir, base: Naming.fileBase(start: start, app: app.name, seconds: seconds), ext: "m4a")
+        do {
+            try fm.moveItem(at: staging, to: finalURL)
+            try fm.removeItem(at: temp)
+        } catch { Log.error("重命名失败：\(error)") }
+        let meta = Meta(audioFile: finalURL.path, app: app.name, bundleID: app.bundleID,
+                        start: Naming.iso(start), end: Naming.iso(end), durationSeconds: Int(seconds.rounded()),
+                        activeSeconds: Int((active ?? seconds).rounded()),
+                        sampleRate: 48000, channels: 2,
+                        mixed: mixed,
+                        micDevice: r?.micDeviceName ?? "未知", micDeviceChanges: r?.deviceChanges ?? 0,
+                        micPeakDb: r.map { Naming.db($0.micPeak) } ?? "未知",
+                        remotePeakDb: r.map { Naming.db($0.remotePeak) } ?? "未知",
+                        stopReason: reason,
+                        transcriptDir: dir.path)
+        let metaURL = finalURL.deletingPathExtension().appendingPathExtension("json")
+        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        try? enc.encode(meta).write(to: metaURL, options: .atomic)
+        ui.lastFile = finalURL.lastPathComponent
+        ui.lastDir = dir
+        Log.info("录音已保存：\(finalURL.path)（\(Int(seconds))s）")
+        runHook(audio: finalURL, meta: metaURL)
+        // 自动转写没开，或这通在开启之前就开始了：不转写
+        guard let since = latest.autoTranscribeSince, start >= since else { return }
+        // 交给转写服务：上传转写、逐字稿落盘都在那边做，录音程序不常驻这些工作
+        Transcriber.enqueue(audio: finalURL, app: app.name)
+        Transcriber.kick()
+    }
+
+    /// 误触发 / 没有音频：删掉整个结果文件夹（不送转写）；日期文件夹空了也删
+    private func discard(_ dir: URL, reason: String) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: dir)
+        let day = dir.deletingLastPathComponent()
+        if (try? fm.contentsOfDirectory(atPath: day.path))?.isEmpty == true { try? fm.removeItem(at: day) }
+        Log.info("\(reason) 不足 \(Int(config.minDurationSeconds))s，视为误触发，已删除 \(dir.lastPathComponent)")
+    }
+
+    /// 启动时恢复上次异常退出（崩溃、断电）留下的录音：扫描 <根>/YYYY-MM-DD/HH-mm-ss_软件/.录音中/。
+    private func recoverOrphans() {
+        let fm = FileManager.default
+        guard let days = try? fm.contentsOfDirectory(at: config.rootURL, includingPropertiesForKeys: nil) else { return }
+        for day in days {
+            guard let dirs = try? fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil) else { continue }
+            for dir in dirs {
+                let seg = dir.appendingPathComponent(Naming.segmentsDir)
+                guard fm.fileExists(atPath: seg.path),
+                      let (start, name) = Naming.parseSessionDir(day: day.lastPathComponent, name: dir.lastPathComponent) else { continue }
+                // 同一秒重名的文件夹带 _2 后缀：按前缀认回原软件
+                let app = config.apps.first { name == $0.name || name.hasPrefix($0.name + "_") }
+                    ?? TargetApp(name: name, bundleID: "", appPath: "")
+                let end = (try? fm.contentsOfDirectory(at: seg, includingPropertiesForKeys: [.contentModificationDateKey]))?
+                    .compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }.max() ?? Date()
+                Log.info("发现上次未正常结束的录音，恢复：\(day.lastPathComponent)/\(dir.lastPathComponent)")
+                save(dir: dir, app: app, start: start, end: end, active: nil, result: nil, reason: "异常退出后恢复")
+            }
+        }
+    }
+
+    /// 下一阶段接转写的出口：录音完成后执行用户配置的命令。
+    private func runHook(audio: URL, meta: URL) {
+        let cmd = config.onFinishedCommand.trimmingCharacters(in: .whitespaces)
+        guard !cmd.isEmpty else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", cmd]
+        var env = ProcessInfo.processInfo.environment
+        env["CALLREC_AUDIO"] = audio.path
+        env["CALLREC_META"] = meta.path
+        p.environment = env
+        do { try p.run(); Log.info("已触发完成回调：\(cmd)") } catch { Log.error("完成回调执行失败：\(error)") }
+    }
+
+    private func publish() {
+        let snapshot = ui
+        DispatchQueue.main.async { self.onUIChange?(snapshot) }
+    }
+}
+
+/// 每个录音文件旁边的同名 .json，供转写引擎读取。
+struct Meta: Codable {
+    var audioFile: String
+    var app: String
+    var bundleID: String
+    var start: String
+    var end: String
+    var durationSeconds: Int
+    var activeSeconds: Int      // 有效通话时长（不含结尾冷却）
+    var sampleRate: Int
+    var channels: Int
+    var mixed: Bool?            // true = 两个声道都是双方的声音；没有或 false = 0.3 及更早的录音，左本人、右对方
+    var micDevice: String
+    var micDeviceChanges: Int
+    var micPeakDb: String
+    var remotePeakDb: String
+    var stopReason: String
+    var transcriptDir: String   // 逐字稿所在文件夹（就是录音所在的结果文件夹）
+}
+
+enum Naming {
+    private static func fmt(_ f: String) -> DateFormatter {
+        let d = DateFormatter(); d.locale = Locale(identifier: "en_US_POSIX"); d.dateFormat = f; return d
+    }
+    private static let dayF = fmt("yyyy-MM-dd")
+    private static let timeF = fmt("HH-mm-ss")
+    private static let dayTimeF = fmt("yyyy-MM-dd HH-mm-ss")
+    private static let stampF = fmt("yyyyMMdd_HHmm")
+    private static let isoF = ISO8601DateFormatter()
+
+    /// 结果文件夹里放录音中分段的隐藏子目录（seg_00001.aac …），录完合并后删除
+    static let segmentsDir = ".录音中"
+    static func day(_ d: Date) -> String { dayF.string(from: d) }
+
+    /// 一次通话的结果文件夹：<根>/2026-12-17/14-00-05_腾讯会议/（24 小时制，同一秒重名时加 _2）
+    static func sessionDir(root: URL, start: Date, app: String) -> URL {
+        let day = root.appendingPathComponent(dayF.string(from: start))
+        let base = "\(timeF.string(from: start))_\(app)"
+        var url = day.appendingPathComponent(base)
+        var i = 2
+        while FileManager.default.fileExists(atPath: url.path) { url = day.appendingPathComponent("\(base)_\(i)"); i += 1 }
+        return url
+    }
+
+    /// 从「2026-12-17」+「14-00-05_腾讯会议」解析出开始时间和软件名
+    static func parseSessionDir(day: String, name: String) -> (Date, String)? {
+        let parts = name.split(separator: "_", maxSplits: 1)
+        guard parts.count == 2, let d = dayTimeF.date(from: "\(day) \(parts[0])") else { return nil }
+        return (d, String(parts[1]))
+    }
+    static func stamp(_ d: Date) -> String { stampF.string(from: d) }
+    static func iso(_ d: Date) -> String { isoF.string(from: d) }
+
+    /// 例：20261217_1400_腾讯会议_45min
+    static func fileBase(start: Date, app: String, seconds: Double) -> String {
+        "\(stamp(start))_\(app)_\(max(1, Int((seconds / 60).rounded())))min"
+    }
+
+    static func uniqueURL(dir: URL, base: String, ext: String) -> URL {
+        var url = dir.appendingPathComponent(base).appendingPathExtension(ext)
+        var i = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent("\(base)_\(i)").appendingPathExtension(ext); i += 1
+        }
+        return url
+    }
+
+    static func db(_ peak: Float) -> String {
+        peak <= 0 ? "-inf" : String(format: "%.1f", 20 * log10(peak))
+    }
+}
+
+/// 录音期间阻止系统「闲置睡眠」（不影响屏幕熄灭；合盖睡眠无法阻止）。
+final class SleepGuard {
+    private var id: IOPMAssertionID = 0
+    func hold(reason: String) {
+        guard id == 0 else { return }
+        let st = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                                             IOPMAssertionLevel(kIOPMAssertionLevelOn), reason as CFString, &id)
+        if st != kIOReturnSuccess { Log.error("阻止闲置睡眠失败：\(st)"); id = 0 }
+    }
+    func release() {
+        guard id != 0 else { return }
+        IOPMAssertionRelease(id)
+        id = 0
+    }
+}
