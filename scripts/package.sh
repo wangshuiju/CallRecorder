@@ -16,6 +16,11 @@ NOTES="docs/更新内容/$VERSION.txt"
 # 先查齐再编译，免得编完才报错
 [[ -f "$ENV_FILE" ]] || { echo "找不到签名私钥：$ENV_FILE" >&2; exit 1; }
 [[ -s "$NOTES" ]] || { echo "请先写更新内容：$NOTES" >&2; exit 1; }
+# 在线更新只认构建号。忘了改，老用户收不到新版，所以对照线上的更新清单，不大于就停
+BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" scripts/Info.plist)
+PUBLISHED=$(curl -fsS --max-time 30 "${SITE}appcast.xml" | sed -n 's:.*<sparkle\:version>\([0-9]*\)</sparkle\:version>.*:\1:p' | head -1) || true
+[[ -n "$PUBLISHED" ]] || { echo "读不到线上的更新清单 ${SITE}appcast.xml，没法核对构建号" >&2; exit 1; }
+(( BUILD > PUBLISHED )) || { echo "构建号 $BUILD 不大于已发布的 ${PUBLISHED}。请改 scripts/Info.plist 的 CFBundleVersion" >&2; exit 1; }
 
 UNIVERSAL=1 ./scripts/build.sh
 APP=build/小望听听.app

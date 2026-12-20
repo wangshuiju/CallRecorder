@@ -4,11 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 APP=build/小望听听.app
-BUILD_NUMBER=$(git rev-list --count HEAD 2>/dev/null || echo 0)
+# 构建号写在 Info.plist 里，不取 git 提交数：开发仓库、公开仓库、源码 zip 的提交数不一样
+BUILD_NUMBER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" scripts/Info.plist)
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/donate" "$APP/Contents/Frameworks"
 cp scripts/Info.plist "$APP/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
 cp assets/icon/AppIcon.icns "$APP/Contents/Resources/"
 cp -R assets/guide "$APP/Contents/Resources/guide"   # 引导窗口的海豚
 cp assets/donate/*.jpg assets/donate/*.png "$APP/Contents/Resources/donate/"
