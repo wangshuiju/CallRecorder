@@ -4,10 +4,14 @@ import AppKit
 ///
 /// 不用 button.contentTintColor 上色：实测（macOS 26）菜单栏按钮会把它渲染成纯黑，深色菜单栏上看不见。
 /// - 监听中：单色模板图，系统按菜单栏深浅自动变黑或变白。
-/// - 录音中 / 异常：自带实心底色（红 / 橙）和白色或黑色图形，不依赖菜单栏颜色，任何壁纸上都看得清。
-/// 三种状态的形状也不同，不只靠颜色区分。
+/// - 录音中 / 转写中 / 异常：自带实心底色（红 / 蓝 / 橙）和白色或黑色图形，不依赖菜单栏颜色，任何壁纸上都看得清。
+/// 四种状态的形状也不同，不只靠颜色区分。
 enum StatusIcon {
-    enum Kind: CaseIterable { case listening, recording, warning }
+    enum Kind: Equatable { case listening, recording, warning, transcribing(Int) }   // 数字 = 转圈到第几格
+
+    static let spinSteps = 8
+    /// 转圈的几帧。调用方在动画期间反复用同一批图（每次换新图，CPU 明显更高），停了就丢掉
+    static func spinFrames() -> [NSImage] { (0..<spinSteps).map { image(.transcribing($0)) } }
 
     static let size = NSSize(width: 22, height: 18)
 
@@ -42,6 +46,14 @@ enum StatusIcon {
             badge(NSColor(srgbRed: 1.0, green: 0.70, blue: 0.0, alpha: 1))
             NSColor.black.setFill()
             bar(9.9, 7.6, 2.2, 6.9); bar(9.8, 3.7, 2.4, 2.4)
+        case .transcribing(let step):
+            badge(NSColor(srgbRed: 0.04, green: 0.44, blue: 0.93, alpha: 1))
+            NSColor.white.set()
+            let start = 90 - CGFloat(step) * 360 / CGFloat(spinSteps)             // 顺时针转
+            let ring = NSBezierPath()
+            ring.appendArc(withCenter: NSPoint(x: 6.5, y: 9), radius: 3.5, startAngle: start, endAngle: start - 270, clockwise: true)
+            ring.lineWidth = 1.8; ring.lineCapStyle = .round; ring.stroke()       // 转圈
+            bar(12.5, 11.6, 7, 1.8); bar(12.5, 8.1, 7, 1.8); bar(12.5, 4.6, 5, 1.8)   // 文字行
         }
     }
 }

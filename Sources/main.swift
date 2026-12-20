@@ -1,7 +1,7 @@
 import AppKit
 import CoreAudio
 
-/// 菜单栏状态与入口。菜单内容在打开时才生成，平时不跑任何定时器。
+/// 菜单栏状态与入口。菜单内容在打开时才生成；只有显示「正在转写」时才跑动画定时器，平时不跑。
 final class StatusBar: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let controller: Controller
@@ -10,6 +10,10 @@ final class StatusBar: NSObject, NSMenuDelegate {
     private let statusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")    // 这两行菜单开着时也会变
     private let problemItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var refresh: Timer?
+    private var transcribingSince: Date?     // 非 nil = 图标和菜单正在显示「正在转写」
+    private var spinner: Timer?
+    private var spinStep = 0
+    private static let minTranscribing: TimeInterval = 2   // 短录音 1～2 秒就转完，也要让人看得见
 
     init(controller: Controller, config: Config) {
         self.controller = controller
@@ -18,6 +22,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
+        Transcriber.onWorkerChange = { [weak self] in self?.render() }
         render()
     }
 
@@ -29,11 +34,42 @@ final class StatusBar: NSObject, NSMenuDelegate {
         return "位置 x=\(Int(w.frame.minX)) 宽=\(Int(w.frame.width))，屏幕宽=\(Int(w.screen?.frame.width ?? 0))"
     }
 
+    /// 录音时一律让给红色图标；蓝色从看得见时起算，转写结束后补足最短显示时间
+    private func updateTranscribing() {
+        if state.recordingApp != nil {
+            transcribingSince = nil
+        } else if Transcriber.isRunning {
+            if transcribingSince == nil { transcribingSince = Date() }
+        } else if let since = transcribingSince {
+            let left = Self.minTranscribing - Date().timeIntervalSince(since)
+            if left > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + left) { [weak self] in self?.render() } }
+            else { transcribingSince = nil }
+        }
+        let animate = transcribingSince != nil   // 开了「减弱动态效果」也转：这是状态指示，和系统的小转圈一样
+        if animate, spinner == nil {
+            let frames = StatusIcon.spinFrames()
+            let t = Timer(timeInterval: 1 / Double(StatusIcon.spinSteps), repeats: true) { [weak self] _ in
+                guard let self else { return }
+                spinStep = (spinStep + 1) % StatusIcon.spinSteps
+                item.button?.image = frames[spinStep]
+            }
+            t.tolerance = 0.02
+            RunLoop.main.add(t, forMode: .common)   // 菜单开着时也接着转
+            spinner = t
+        } else if !animate {
+            spinner?.invalidate(); spinner = nil; spinStep = 0
+        }
+    }
+
     private func render() {
+        updateTranscribing()
+        updateLive()
         guard let b = item.button else { return }
         let (kind, tip): (StatusIcon.Kind, String)
         if state.recordingApp != nil {
             (kind, tip) = (.recording, "\(AppInfo.name)：正在录音")
+        } else if transcribingSince != nil {
+            (kind, tip) = (.transcribing(spinStep), "\(AppInfo.name)：正在转写")
         } else if let w = state.warning {
             (kind, tip) = (.warning, "\(AppInfo.name)：\(w)")
         } else {
@@ -41,6 +77,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         }
         let img = StatusIcon.image(kind)
         img.accessibilityDescription = tip
+        if tip != b.toolTip { Log.info("菜单栏图标切换为「\(tip)」") }
         b.image = img
         b.toolTip = tip
     }
@@ -70,7 +107,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         add("退出", #selector(quit))
     }
 
-    private var statusLine: String { state.recordingApp != nil ? "正在录音" : Transcriber.isRunning ? "正在转写" : "监听中" }
+    private var statusLine: String { state.recordingApp != nil ? "正在录音" : transcribingSince != nil ? "正在转写" : "监听中" }
 
     /// 最要紧的一个问题，和点它做什么（nil = 不可点）。没有问题就不显示这一行
     private var problem: (String, Selector?)? {

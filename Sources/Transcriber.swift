@@ -102,7 +102,10 @@ enum Transcriber {
     /// 转写程序或下载程序结束时调用。在线更新要等它们结束
     static var onIdle: (() -> Void)?
 
-    private static var worker: Process? { didSet { if worker == nil { onIdle?() } } }
+    /// 转写程序启动或结束时调用。菜单栏图标跟着变
+    static var onWorkerChange: (() -> Void)?
+
+    private static var worker: Process? { didSet { onWorkerChange?(); if worker == nil { onIdle?() } } }
     private static var installer: Process? { didSet { if installer == nil { onIdle?() } } }
     private static var install = Install.downloading(0)
     private static var installProblem: String?
