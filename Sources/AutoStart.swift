@@ -1,12 +1,11 @@
 import AppKit
 
-/// 开机自启和转写服务的 LaunchAgent。
+/// 开机自启的 LaunchAgent。
 /// 用户从安装包把 App 拖进「应用程序」后双击打开：当前进程先显示菜单栏图标，再在后台登记 LaunchAgent，
 /// 由 launchd 拉起正式实例（之后登录自启、崩溃自动拉起）；正式实例的图标出来后，当前进程才退出。
 /// 不能先登记再显示图标：那样用户要等程序完整启动两次才看得到图标。
 enum AutoStart {
     static let label = Instance.id
-    static let transcribeLabel = label + ".transcribe"
     private static var agentsDir: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents") }
     private static var exe: String { Bundle.main.executablePath! }
 
@@ -46,10 +45,13 @@ enum AutoStart {
         DistributedNotificationCenter.default().postNotificationName(readyNote, object: nil, userInfo: nil, deliverImmediately: true)
     }
 
-    /// 转写服务没登记、内容过期或没加载时补上（在后台线程调用）
-    static func ensureTranscribeAgent() {
-        writeIfChanged(transcribeLabel, transcribePlist())
-        if !isLoaded(transcribeLabel) { restart(transcribeLabel) }
+    /// 0.4.2 及更早有一个定时运行的转写服务（签到、补转）。现在由录音程序在需要时启动转写，把它停掉并删除
+    static func retireTranscribeAgent() {
+        let old = label + ".transcribe", plist = agentsDir.appendingPathComponent("\(old).plist")
+        guard FileManager.default.fileExists(atPath: plist.path) else { return }
+        launchctl(["bootout", "gui/\(getuid())/\(old)"])
+        try? FileManager.default.removeItem(at: plist)
+        Log.info("已停用旧版的转写服务：\(old)")
     }
 
     /// 0.4.1 及更早的 App 叫 CallRecorder.app。改名后拖进「应用程序」不会替换它，会留下两个 App：
@@ -71,32 +73,26 @@ enum AutoStart {
         }
     }
 
-    /// 写两个 LaunchAgent 并让 launchd 拉起主服务（旧实例会先被停掉，录音中的文件会正常收尾）。
+    /// 写 LaunchAgent 并让 launchd 拉起主服务（旧实例会先被停掉，录音中的文件会正常收尾）。
     /// 也供 scripts/install.sh 调用：小望听听 --install-agents
     @discardableResult
     static func install() -> Bool {
-        // 安装时总是重载转写服务：plist 内容没变时 writeIfChanged 不会重载，而服务可能已被卸载（升级、手动停止）
-        writeIfChanged(transcribeLabel, transcribePlist(), reload: false)
-        restart(transcribeLabel)
+        retireTranscribeAgent()
         return registerMain()
     }
 
     private static func registerMain() -> Bool {
-        writeIfChanged(label, mainPlist(), reload: false)
+        writeMainPlist()
         let ok = restart(label)
         Log.info("注册开机自启：\(ok ? "成功，交给 launchd 运行" : "失败，本次直接运行")（进程启动后 \(String(format: "%.2f", AppInfo.secondsSinceLaunch)) 秒）")
         return ok
     }
 
-    /// 写 plist；内容有变化时重新加载该服务（转写服务平时不运行，重载无副作用）。
-    private static func writeIfChanged(_ l: String, _ xml: String, reload: Bool = true) {
-        let url = agentsDir.appendingPathComponent("\(l).plist")
+    private static func writeMainPlist() {
+        let url = agentsDir.appendingPathComponent("\(label).plist"), xml = mainPlist()
         if (try? String(contentsOf: url, encoding: .utf8)) == xml { return }
         try? FileManager.default.createDirectory(at: agentsDir, withIntermediateDirectories: true)
-        do { try xml.write(to: url, atomically: true, encoding: .utf8) } catch { Log.error("写 \(l) 失败：\(error)"); return }
-        guard reload else { return }
-        restart(l)
-        Log.info("已更新 LaunchAgent：\(l)")
+        do { try xml.write(to: url, atomically: true, encoding: .utf8) } catch { Log.error("写 \(label) 失败：\(error)") }
     }
 
     private static func isLoaded(_ l: String) -> Bool { launchctl(["print", "gui/\(getuid())/\(l)"]) }
@@ -132,17 +128,6 @@ enum AutoStart {
         plist(label, args: [exe], extra: """
             \t<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
             \t<key>ProcessType</key><string>Interactive</string>
-            """)
-    }
-
-    /// 转写服务：平时不运行。录音落盘后由录音程序 kickstart；每天 09:05 签到，每 30 分钟补转一次。
-    /// 不用 ProcessType=Background：系统忙时后台进程会被饿很久，录完出稿太慢。
-    static func transcribePlist() -> String {
-        plist(transcribeLabel, args: [exe, "--transcribe"], extra: """
-            \t<key>StartCalendarInterval</key><dict><key>Hour</key><integer>9</integer><key>Minute</key><integer>5</integer></dict>
-            \t<key>StartInterval</key><integer>1800</integer>
-            \t<key>ProcessType</key><string>Standard</string>
-            \t<key>Nice</key><integer>5</integer>
             """)
     }
 

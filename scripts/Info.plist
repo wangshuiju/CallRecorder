@@ -8,11 +8,27 @@
 	<key>CFBundleExecutable</key><string>小望听听</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>0.4.2</string>
+	<key>CFBundleShortVersionString</key><string>0.5.0</string>
 	<key>CFBundleVersion</key><string>1</string>
 	<key>LSMinimumSystemVersion</key><string>15.0</string>
 	<key>LSUIElement</key><true/>
 	<key>NSMicrophoneUsageDescription</key><string>小望听听需要麦克风录下你在通话中的声音。录音只保存在本机。</string>
 	<key>NSAudioCaptureUsageDescription</key><string>小望听听需要录制微信、钉钉、腾讯会议里对方的声音。录音只保存在本机。</string>
+	<!-- 自动更新（Sparkle）。更新地址固定，换官网也不变 -->
+	<key>SUFeedURL</key><string>https://www.wangshuiju.com/downloads/xiaowang-tingting/appcast.xml</string>
+	<key>SUPublicEDKey</key><string>GSS34Fy+ZyeXJMlsyzxvLHDcPz7X/LtIwHORr/0CxVA=</string>
+	<key>SUEnableAutomaticChecks</key><true/>
+	<key>SUScheduledCheckInterval</key><integer>86400</integer>
+	<!-- 更新清单和更新包都要有我们的签名，解压前就核对。
+	     ad-hoc 签名任何人都能伪造，所以必须关掉「用代码签名代替 ed25519 签名」的两条后路（换密钥、清单验不过满期放行） -->
+	<key>SURequireSignedFeed</key><true/>
+	<key>SUVerifyUpdateBeforeExtraction</key><true/>
+	<key>SUAllowsKeyRotationBeforeExtraction</key><false/>
+	<key>SUSignedFeedFailureExpirationInterval</key><integer>0</integer>
+	<key>SURequireFeedBundleIdentifier</key><true/>
+	<key>SUAllowsPackageUpdates</key><false/>
+	<key>SUAllowsAutomaticUpdates</key><false/>
+	<key>SUEnableSystemProfiling</key><false/>
+	<key>SUEnableJavaScript</key><false/>
 </dict>
 </plist>

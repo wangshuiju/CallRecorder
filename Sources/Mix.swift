@@ -2,7 +2,7 @@ import AudioToolbox
 import Foundation
 
 /// 给 0.3 及更早的录音（左本人、右对方分开）做转写用的临时混音，不改原文件。
-/// 听悟只转左声道，直接传这种文件会丢掉对方说的话。新录音保存时就是双方合在一起的，不走这里。
+/// 直接转写也能听到双方，但其中一方声音太小时不会放大。新录音保存时就是双方合在一起的，不走这里。
 /// 临时文件只放在转写工作目录里，由转写进程用完即删，不进结果文件夹。
 enum Mix {
     static func make(from src: URL, to dst: URL, bitrate: UInt32 = 64000) throws {

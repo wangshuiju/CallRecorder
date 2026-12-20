@@ -1,5 +1,5 @@
 #!/bin/bash
-# 从源码安装：编译 → 复制到 ~/Applications → 注册登录自启和转写服务（LaunchAgent）→ 立即启动
+# 从源码安装：编译 → 复制到 ~/Applications → 注册登录自启（LaunchAgent）→ 立即启动
 # 用安装包（dmg）的用户不需要这个脚本：第一次打开 App 时它会自己注册。
 set -euo pipefail
 cd "$(dirname "$0")/.."

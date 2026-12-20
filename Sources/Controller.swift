@@ -6,8 +6,6 @@ import IOKit.pwr_mgt
 struct UIState {
     var recordingApp: String?
     var recordingSince: Date?
-    var lastFile: String?
-    var lastDir: URL?          // 上一次录音所在的结果文件夹
     var warning: String?
 }
 
@@ -24,7 +22,6 @@ final class Controller {
     private var session: Session?
     private var cooldown: DispatchWorkItem?
     private var idleSince: Date?             // 进入冷却的时刻，用来算「有效通话时长」
-    private var suppressed = Set<String>()   // 手动停止后，本次通话不再自动录
     private var ui = UIState()
     private let sleepGuard = SleepGuard()
     private var defaultInputListener: AudioObjectPropertyListenerBlock?
@@ -54,15 +51,6 @@ final class Controller {
 
     // MARK: - 菜单操作
 
-    func stopCurrent() {
-        queue.async {
-            guard let s = self.session else { return }
-            self.suppressed.insert(s.app.name)
-            Log.info("手动停止：\(s.app.name)，本次通话不再自动录")
-            self.finish(reason: "手动停止")
-        }
-    }
-
     /// 用户改了设置。正在录音时先记着，这通录完再换上。
     func apply(_ c: Config) {
         queue.async {
@@ -80,6 +68,9 @@ final class Controller {
         }
     }
 
+    /// 此刻有没有在录音（含挂断后的等待和收尾）。界面状态会晚一点到，更新要替换程序前用这个确认
+    var isRecording: Bool { queue.sync { session != nil } }
+
     /// 退出前同步收尾，保证文件完整。
     func shutdown() {
         queue.sync { if self.session != nil { self.finish(reason: "程序退出") } }
@@ -95,8 +86,6 @@ final class Controller {
     }
 
     private func evaluate() {
-        for name in suppressed where !(states[name]?.inputRunning ?? false) { suppressed.remove(name) }
-
         if let s = session {
             let st = states[s.app.name] ?? AppAudioState()
             if !st.processObjects.isEmpty { s.recorder.updateProcesses(st.processObjects) }
@@ -113,7 +102,7 @@ final class Controller {
             }
             return
         }
-        if let app = config.apps.first(where: { states[$0.name]?.inputRunning == true && !suppressed.contains($0.name) }) {
+        if let app = config.apps.first(where: { states[$0.name]?.inputRunning == true }) {
             begin(app)
         }
     }
@@ -241,15 +230,11 @@ final class Controller {
         let metaURL = finalURL.deletingPathExtension().appendingPathExtension("json")
         let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try? enc.encode(meta).write(to: metaURL, options: .atomic)
-        ui.lastFile = finalURL.lastPathComponent
-        ui.lastDir = dir
         Log.info("录音已保存：\(finalURL.path)（\(Int(seconds))s）")
         runHook(audio: finalURL, meta: metaURL)
-        // 自动转写没开，或这通在开启之前就开始了：不转写
-        guard let since = latest.autoTranscribeSince, start >= since else { return }
-        // 交给转写服务：上传转写、逐字稿落盘都在那边做，录音程序不常驻这些工作
-        Transcriber.enqueue(audio: finalURL, app: app.name)
-        Transcriber.kick()
+        // 还没装模型也入队，装好后接着转。转写在单独的程序里做，录音程序不常驻这些工作
+        Queue.enqueue(audio: finalURL, app: app.name, notify: true)
+        DispatchQueue.main.async { Transcriber.kick() }
     }
 
     /// 误触发 / 没有音频：删掉整个结果文件夹（不送转写）；日期文件夹空了也删
@@ -320,6 +305,12 @@ struct Meta: Codable {
     var remotePeakDb: String
     var stopReason: String
     var transcriptDir: String   // 逐字稿所在文件夹（就是录音所在的结果文件夹）
+
+    /// 录音旁边的同名 json
+    static func load(_ audio: URL) -> Meta? {
+        (try? Data(contentsOf: audio.deletingPathExtension().appendingPathExtension("json")))
+            .flatMap { try? JSONDecoder().decode(Meta.self, from: $0) }
+    }
 }
 
 enum Naming {
@@ -351,6 +342,15 @@ enum Naming {
         let parts = name.split(separator: "_", maxSplits: 1)
         guard parts.count == 2, let d = dayTimeF.date(from: "\(day) \(parts[0])") else { return nil }
         return (d, String(parts[1]))
+    }
+    /// 给人看的通话开始时间：今天的写「14:05」，以前的写「12月18日 14:05」
+    static func spoken(_ start: Date) -> String {
+        fmt(Calendar.current.isDateInToday(start) ? "HH:mm" : "M月d日 HH:mm").string(from: start)
+    }
+    /// 一个转写任务的通话开始时间，从结果文件夹名取
+    static func start(of job: TranscribeJob) -> Date {
+        let dir = URL(fileURLWithPath: job.audio).deletingLastPathComponent()
+        return parseSessionDir(day: dir.deletingLastPathComponent().lastPathComponent, name: dir.lastPathComponent)?.0 ?? job.recordedAt
     }
     static func stamp(_ d: Date) -> String { stampF.string(from: d) }
     static func iso(_ d: Date) -> String { isoF.string(from: d) }

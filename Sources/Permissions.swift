@@ -2,10 +2,10 @@ import AppKit
 import AVFoundation
 import CoreAudio
 
-/// 启动时检查录音需要的两项权限，缺了就主动弹窗说明，并引导到系统设置。
+/// 录音需要的两项权限：查询、请求、打开对应的系统设置页面。界面在引导窗口（Guide*.swift）。
 /// - 麦克风：系统公开 API（AVCaptureDevice）。
 /// - 系统音频录制：没有公开查询 API。用系统私有的 TCC 接口（TCCAccessPreflight / TCCAccessRequest）查询和请求；
-///   私有接口拿不到时，退回老办法：首次运行建一次临时 Tap 触发系统弹窗，录完后靠「没有录到对方的声音」告警兜底。
+///   私有接口拿不到时，退回老办法：建一次临时 Tap 触发系统弹窗，录完后靠「没有录到对方的声音」告警兜底。
 enum Permissions {
     static let micPane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
     static let audioCapturePane = "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
@@ -33,59 +33,31 @@ enum Permissions {
         }
     }
 
-    // MARK: 启动检查
+    /// 缺的权限，给菜单用。查不到的不算缺
+    static var missing: [String] {
+        (microphone == .granted ? [] : ["麦克风"]) + ([nil, .granted].contains(audioCapture) ? [] : ["系统音频录制"])
+    }
 
-    /// 程序启动时调用（主线程）。还没问过的先说明再请求；被拒绝的弹窗引导到系统设置。
-    static func checkOnLaunch() {
-        let mic = microphone
-        let cap = audioCapture
-        Log.info("权限检查：麦克风=\(mic) 系统音频录制=\(cap.map { "\($0)" } ?? "无法查询")")
+    /// 界面用的系统音频录制状态。查不到时，请求过就当作打开了
+    static var audioCaptureOrGuess: State {
+        audioCapture ?? (FileManager.default.fileExists(atPath: promptedFlag.path) ? .granted : .unknown)
+    }
 
-        let needAsk = mic == .unknown || cap == .unknown || (cap == nil && !FileManager.default.fileExists(atPath: promptedFlag.path))
-        if needAsk {
-            alert("请允许两项权限",
-                  "\(AppInfo.name)会在微信、钉钉、腾讯会议通话时自动录音：\n• 麦克风：录你的声音\n• 系统音频录制：录对方的声音\n\n接下来系统会询问「麦克风」和「系统音频录制」，请都点「允许」。\n录音只保存在本机。",
-                  pane: nil) { request(mic: mic, cap: cap) { remindDenied() } }
-        } else {
-            remindDenied()
+    // MARK: 请求。已经拒绝过的，系统不会再弹窗。done 在主线程调用
+
+    static func requestMicrophone(_ done: @escaping () -> Void) {
+        AVCaptureDevice.requestAccess(for: .audio) { ok in
+            Log.info("麦克风授权结果：\(ok)")
+            DispatchQueue.main.async(execute: done)
         }
     }
 
-    private static func request(mic: State, cap: State?, then done: @escaping () -> Void) {
-        let group = DispatchGroup()
-        if mic == .unknown {
-            group.enter()
-            AVCaptureDevice.requestAccess(for: .audio) { ok in Log.info("麦克风授权结果：\(ok)"); group.leave() }
+    static func requestAudioCapture(_ done: @escaping () -> Void) {
+        guard audioCapture != nil, let request = TCC.request else { triggerAudioCapturePrompt(); return done() }
+        request("kTCCServiceAudioCapture" as CFString, nil) { ok in
+            Log.info("系统音频录制授权结果：\(ok)")
+            DispatchQueue.main.async(execute: done)
         }
-        group.notify(queue: .main) {
-            // 两个系统弹窗依次出现，不要叠在一起
-            if cap == .unknown, let req = TCC.request {
-                req("kTCCServiceAudioCapture" as CFString, nil) { ok in
-                    Log.info("系统音频录制授权结果：\(ok)")
-                    DispatchQueue.main.async(execute: done)
-                }
-            } else {
-                if cap == nil { triggerAudioCapturePrompt() }
-                done()
-            }
-        }
-    }
-
-    /// 被拒绝的权限：说明后果，按钮直达系统设置对应页面。
-    private static func remindDenied() {
-        var lines: [String] = []
-        var pane: String?
-        if microphone == .denied {
-            lines.append("• 麦克风：没有它，录不到你的声音。\n  位置：系统设置 › 隐私与安全性 › 麦克风 › \(AppInfo.name)")
-            pane = micPane
-        }
-        if audioCapture == .denied {
-            lines.append("• 系统音频录制：没有它，录不到对方的声音。\n  位置：系统设置 › 隐私与安全性 › 录屏与系统录音 › 底部「仅系统录音」› \(AppInfo.name)")
-            pane = pane ?? audioCapturePane
-        }
-        guard !lines.isEmpty else { return }
-        Log.error("缺少权限：\(lines.count) 项")
-        alert("\(AppInfo.name)缺少权限", lines.joined(separator: "\n\n") + "\n\n打开后不用重启程序。", pane: pane)
     }
 
     /// 私有接口不可用时：建一个临时全局 Tap（立即销毁，不录任何东西），让系统弹出「系统音频录制」授权。只做一次。
@@ -101,13 +73,6 @@ enum Permissions {
     }
 
     static func openSettings(_ pane: String) { NSWorkspace.shared.open(URL(string: pane)!) }
-
-    private static func alert(_ title: String, _ text: String, pane: String?, then next: @escaping () -> Void = {}) {
-        Dialog.show(title, text, buttons: pane == nil ? ["好"] : ["打开系统设置", "稍后"]) { i in
-            if let pane, i == 0 { openSettings(pane) }
-            next()
-        }
-    }
 }
 
 /// 系统私有的 TCC 接口（/System/Library/PrivateFrameworks/TCC.framework）。

@@ -17,63 +17,6 @@ enum AppInfo {
     static var display: String { "\(name) \(version)（构建 \(build)）" }
 }
 
-/// 检查更新：访问 github.com/<repo>/releases/latest，GitHub 会跳转到最新版的 /releases/tag/v<版本>，
-/// 从跳转后的地址取版本号，比当前新就提示去下载页。
-/// 不用 api.github.com：匿名调用每个 IP 每小时只有 60 次，公司、校园网共用出口时很容易被限流。
-/// 只在用户点「检查更新」时发一次请求（HEAD，不下载页面），平时不联网。不自动下载、不自动替换程序。
-enum UpdateChecker {
-    static func check(repo: String) {
-        guard let url = URL(string: "https://github.com/\(repo)/releases/latest") else {
-            return show("检查更新失败", "更新源配置不对：\(repo)", page: nil)
-        }
-        var req = URLRequest(url: url, timeoutInterval: 15)
-        req.httpMethod = "HEAD"
-        URLSession.shared.dataTask(with: req) { _, resp, err in
-            let http = resp as? HTTPURLResponse
-            let result: (String, String, URL?)
-            if let err {
-                result = ("检查更新失败", "连不上 GitHub：\(err.localizedDescription)", nil)
-            } else if http?.statusCode == 404 {
-                result = ("检查更新失败", "找不到更新源 \(repo)。", nil)
-            } else if let final = http?.url, let v = version(fromTagURL: final) {
-                result = isNewer(v, than: AppInfo.version)
-                    ? ("有新版本 \(v)", "当前是 \(AppInfo.version)。点「去下载」打开发布页，下载后拖进「应用程序」替换旧版即可，录音和设置都会保留。", final)
-                    : ("已是最新版本", "当前 \(AppInfo.display)。", nil)
-            } else if http?.statusCode == 200 {
-                result = ("还没有发布版本", "更新源 \(repo) 上还没有正式发布的版本。", nil)
-            } else {
-                result = ("检查更新失败", "GitHub 返回 HTTP \(http?.statusCode ?? 0)。", nil)
-            }
-            Log.info("检查更新：\(result.0)")
-            DispatchQueue.main.async { show(result.0, result.1, page: result.2) }
-        }.resume()
-    }
-
-    /// https://github.com/o/r/releases/tag/v0.3.0 → "0.3.0"；不是 tag 地址返回 nil
-    static func version(fromTagURL u: URL) -> String? {
-        let c = u.pathComponents
-        guard c.count >= 2, c[c.count - 2] == "tag" else { return nil }
-        let tag = c[c.count - 1]
-        return tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-    }
-
-    /// 按数字逐段比较：0.10.0 > 0.9.1
-    static func isNewer(_ a: String, than b: String) -> Bool {
-        let x = a.split(separator: ".").map { Int($0) ?? 0 }, y = b.split(separator: ".").map { Int($0) ?? 0 }
-        for i in 0..<max(x.count, y.count) {
-            let p = i < x.count ? x[i] : 0, q = i < y.count ? y[i] : 0
-            if p != q { return p > q }
-        }
-        return false
-    }
-
-    private static func show(_ title: String, _ text: String, page: URL?) {
-        Dialog.show(title, text, buttons: page == nil ? ["好"] : ["去下载", "以后再说"]) { i in
-            if let page, i == 0 { NSWorkspace.shared.open(page) }
-        }
-    }
-}
-
 /// 打赏小窗口：优先显示设计好的打赏卡片图（Resources/donate/donate-card.png），窗口按图片比例自适应；
 /// 卡片图缺失时，退回两张收款码 + 一句随机的求 token 文案。
 final class DonateWindow: NSObject, NSWindowDelegate {
@@ -153,4 +96,21 @@ final class DonateWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ n: Notification) { DonateWindow.shared = nil }
+}
+
+/// 设置窗口「关于」一行：协议和第三方组件署名。
+enum Credits {
+    static func show() {
+        Dialog.show(AppInfo.display, """
+            免费开源软件，GPL-3.0 协议。
+
+            本地转写使用 SenseVoiceSmall 模型（阿里巴巴 FunASR / FunAudioLLM），按 FunASR Model License 1.1 使用。
+            识别引擎 sherpa-onnx（k2-fsa，Apache-2.0），ONNX Runtime（Microsoft，MIT），语音检测 silero-vad（Silero Team，MIT）。
+            自动更新 Sparkle（MIT）。
+
+            其他第三方组件见完整声明。
+            """, buttons: ["好", "查看完整声明"]) {
+            if $0 == 1, let u = Bundle.main.url(forResource: "THIRD-PARTY-NOTICES", withExtension: "txt") { NSWorkspace.shared.open(u) }
+        }
+    }
 }

@@ -1,6 +1,6 @@
 import AppKit
 
-/// 「关于 › 设置」：改常用设置，不用碰配置文件。
+/// 菜单「设置…」：改常用设置，不用碰配置文件。
 final class SettingsWindow: NSObject, NSWindowDelegate {
     private static var shared: SettingsWindow?
 
@@ -60,12 +60,13 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
             [label("自动删除短于"), row([field(minDuration), NSTextField(labelWithString: "秒的录音")])],
             [NSGridCell.emptyContentView, hint("发语音消息、测试麦克风也会触发录音，太短的不保留。填 0 表示全部保留。")],
             [label("遇到问题时"), button("打开日志", #selector(openLog))],
+            [label("关于"), row([NSTextField(labelWithString: AppInfo.display), button("版权和开源声明", #selector(showCredits))])],
         ])
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = 8
         grid.columnSpacing = 12
-        for i in [1, 3, 5, 7] { grid.row(at: i).topPadding = 10 }
+        for i in [1, 3, 5, 7, 8] { grid.row(at: i).topPadding = 10 }
 
         let ok = button("保存", #selector(saveClicked)); ok.keyEquivalent = "\r"
         let cancel = button("取消", #selector(cancelClicked)); cancel.keyEquivalent = "\u{1b}"
@@ -105,6 +106,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
         }
     }
 
+    @objc private func showCredits() { Credits.show() }
     @objc private func openLog() { NSWorkspace.shared.open(Log.url) }
     @objc private func cancelClicked() { window.close() }
 

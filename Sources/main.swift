@@ -7,7 +7,9 @@ final class StatusBar: NSObject, NSMenuDelegate {
     private let controller: Controller
     private var config: Config
     private var state = UIState()
-    private var checking = false          // 正在检查自动转写的条件
+    private let statusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")    // 这两行菜单开着时也会变
+    private let problemItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private var refresh: Timer?
 
     init(controller: Controller, config: Config) {
         self.controller = controller
@@ -30,8 +32,8 @@ final class StatusBar: NSObject, NSMenuDelegate {
     private func render() {
         guard let b = item.button else { return }
         let (kind, tip): (StatusIcon.Kind, String)
-        if let app = state.recordingApp {
-            (kind, tip) = (.recording, "正在录音：\(app)")
+        if state.recordingApp != nil {
+            (kind, tip) = (.recording, "\(AppInfo.name)：正在录音")
         } else if let w = state.warning {
             (kind, tip) = (.warning, "\(AppInfo.name)：\(w)")
         } else {
@@ -45,58 +47,65 @@ final class StatusBar: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        menu.autoenablesItems = false
         @discardableResult
-        func add(_ title: String, _ action: Selector? = nil, to m: NSMenu? = nil) -> NSMenuItem {
+        func add(_ title: String, _ action: Selector?) -> NSMenuItem {
             let i = NSMenuItem(title: title, action: action, keyEquivalent: "")
             i.target = self
             i.isEnabled = action != nil
-            (m ?? menu).addItem(i)
+            menu.addItem(i)
             return i
         }
-        if let app = state.recordingApp, let since = state.recordingSince {
-            let sec = Int(Date().timeIntervalSince(since))
-            add(String(format: "● 正在录音：%@  %d:%02d", app, sec / 60, sec % 60))
-            add("停止本次录音", #selector(stopCurrent))
-        } else {
-            add("监听中：\(config.apps.map { $0.name }.joined(separator: "、"))")
-        }
-        if let w = state.warning { add("⚠️ " + w) }
-        // 上一个录音：点它直接打开那一次的结果文件夹
-        if let f = state.lastFile { add("上一个：" + f, state.lastDir == nil ? nil : #selector(openLast)) }
-        if config.autoTranscribeSince != nil { transcribeStatus().forEach { add($0.0, $0.1) } }
+        menu.addItem(statusItem)
+        menu.addItem(problemItem)
+        updateLive()
         menu.addItem(.separator())
-        add("查看结果文件夹", #selector(openRoot))
-        let text = NSMenu()
-        add("手工转写（阿里通义听悟）", #selector(openManualTranscribe), to: text)
-        add("本地 AI 转写", #selector(localAI), to: text)
-        let auto = checking ? add("自动转写：正在检查…", to: text) : add("自动转写", #selector(toggleAuto), to: text)
-        auto.state = config.autoTranscribeSince == nil ? .off : .on
-        menu.setSubmenu(text, for: add("转写文字稿", #selector(noop)))
+        add("查看转换结果文件夹", #selector(openRoot))
         menu.addItem(.separator())
-        let about = NSMenu()
-        add("产品介绍", #selector(openProductPage), to: about)
-        add("打赏作者", #selector(donate), to: about)
-        add("检查更新…", #selector(checkUpdate), to: about)
-        about.addItem(.separator())
-        add("设置…", #selector(openSettings), to: about)
-        about.addItem(.separator())
-        add(AppInfo.display, to: about)
-        menu.setSubmenu(about, for: add("关于", #selector(noop)))
+        add("产品介绍", #selector(openProductPage))
+        add("打赏作者", #selector(donate))
+        add(Updater.shared.menuTitle, #selector(checkUpdate))
+        add("设置…", #selector(showConfig))
         menu.addItem(.separator())
         add("退出", #selector(quit))
     }
 
-    /// 自动转写开着时要告诉用户的事。菜单打开时才读一次状态文件
-    private func transcribeStatus() -> [(String, Selector?)] {
-        let ts = Transcriber.loadStatus()
-        if checking { return [("自动转写：正在检查…", nil)] }
-        if config.egoMissing { return [("⚠️ 自动转写停了：没有安装 ego 浏览器，点这里处理", #selector(resumeAuto))] }
-        if ts.needLogin { return [("⚠️ 自动转写停了：阿里通义听悟没有登录，点这里处理", #selector(resumeAuto))] }
-        var rows: [(String, Selector?)] = []
-        if ts.failed > 0 { rows.append(("⚠️ \(ts.failed) 个录音没转成功，点这里重试", #selector(resumeAuto))) }
-        if ts.pending > 0 { rows.append(("\(ts.pending) 个录音正在等待转写", nil)) }
-        return rows
+    private var statusLine: String { state.recordingApp != nil ? "正在录音" : Transcriber.isRunning ? "正在转写" : "监听中" }
+
+    /// 最要紧的一个问题，和点它做什么（nil = 不可点）。没有问题就不显示这一行
+    private var problem: (String, Selector?)? {
+        let missing = Permissions.missing
+        if !missing.isEmpty { return ("⚠️ 缺少\(missing.map { "「\($0)」" }.joined(separator: "和"))权限，请点击设置", #selector(fixPermissions)) }
+        if let w = state.warning { return ("⚠️ " + w, nil) }
+        switch Transcriber.model {
+        case .missing: return ("⚠️ 语音转成逐字稿需要使用阿里的开源本地模型，请点击下载", #selector(openGuideAtModel))
+        case .installing(.downloading(let n)): return ("正在下载语音转文字模型 \(n * 100 / Model.totalSize)%", nil)
+        case .installing: return ("正在检查语音转文字模型", nil)
+        case .failed(let why): return ("⚠️ 模型下载失败：\(why)，请点击重试", #selector(openGuideAtModel))
+        case .ready: break
+        }
+        let failed = Transcriber.failedCount
+        return failed > 0 ? ("⚠️ 有 \(failed) 个录音没转成逐字稿，请点击重试", #selector(retryFailed)) : nil
     }
+
+    private func updateLive() {
+        statusItem.title = statusLine
+        statusItem.isEnabled = false
+        let p = problem
+        problemItem.isHidden = p == nil
+        problemItem.title = p?.0 ?? ""
+        problemItem.action = p?.1
+        problemItem.target = self
+        problemItem.isEnabled = p?.1 != nil
+    }
+
+    // 菜单开着时每秒刷新状态和下载进度，关上就停
+    func menuWillOpen(_ menu: NSMenu) {
+        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.updateLive() }
+        RunLoop.main.add(t, forMode: .common)
+        refresh = t
+    }
+    func menuDidClose(_ menu: NSMenu) { refresh?.invalidate(); refresh = nil }
 
     /// 保存新设置并立即用上。返回 nil 表示成功，否则是给用户看的原因
     private func apply(_ c: Config) -> String? {
@@ -109,95 +118,34 @@ final class StatusBar: NSObject, NSMenuDelegate {
         return nil
     }
 
-    @objc private func openSettings() {
+    @objc private func showConfig() {
         SettingsWindow.show(config, recording: state.recordingApp != nil) { [self] edited in
-            var c = edited
-            c.autoTranscribeSince = config.autoTranscribeSince   // 设置窗口开着时，菜单里可能改过
-            let problem = apply(c)
-            if problem == nil { Log.info("设置已保存：\(c.apps.map { $0.name }.joined(separator: "、"))；挂断后等 \(Int(c.cooldownSeconds))s；删除短于 \(Int(c.minDurationSeconds))s；保存到 \(c.outputRoot)") }
+            let problem = apply(edited)
+            if problem == nil {
+                let c = edited
+                Log.info("设置已保存：\(c.apps.map { $0.name }.joined(separator: "、"))；挂断后等 \(Int(c.cooldownSeconds))s；删除短于 \(Int(c.minDurationSeconds))s；保存到 \(c.outputRoot)")
+            }
             return problem
         }
     }
 
-    @objc private func stopCurrent() { controller.stopCurrent() }
     /// 打开结果根目录（所有通话按日期、时间分文件夹）
     @objc private func openRoot() {
         let url = config.rootURL
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         NSWorkspace.shared.open(url)
     }
-    @objc private func openLast() { if let d = state.lastDir { NSWorkspace.shared.open(d) } }
-    @objc private func localAI() { LocalAI.start { [self] in openRoot() } }
+    @objc private func fixPermissions() { GuideWindow.show(LiveGuide(), at: Permissions.microphone == .granted ? .systemAudio : .microphone) }
+    @objc private func openGuideAtModel() { GuideWindow.show(LiveGuide(), at: .model) }
 
-    // MARK: 自动转写
-
-    /// 关 → 先检查条件，都满足才打开；开 → 直接关，正在转写的也停下
-    @objc private func toggleAuto() {
-        guard config.autoTranscribeSince == nil else {
-            var c = config
-            c.autoTranscribeSince = nil
-            if let problem = apply(c) { Dialog.show("没有关掉自动转写", problem) } else { Log.info("自动转写：已关闭") }
-            return
-        }
-        check(retry: #selector(toggleAuto), next: "点一次「自动转写」", stays: "自动转写没有开启。") { [self] in
-            var c = config
-            c.autoTranscribeSince = Date()
-            if let problem = apply(c) { return Dialog.show("没有打开自动转写", problem) }
-            Transcriber.resetProblems(c)
-            Log.info("自动转写：已开启，只转写从现在开始的录音")
-            Dialog.show("自动转写已开启", "从下一通开始，录完会自动上传到你自己的阿里通义听悟账号，几分钟后逐字稿出现在录音所在的文件夹。\n\n之前的录音不会上传。")
-        }
+    @objc private func retryFailed() {
+        Queue.retryFailed()
+        Transcriber.kick()
     }
 
-    /// 自动转写开着但停住了：条件恢复后，把没转成功的重来一轮
-    @objc private func resumeAuto() {
-        check(retry: #selector(resumeAuto), next: "点菜单里的这条提醒", stays: "录音照常保存，等待转写的录音会保留。") { [self] in
-            Transcriber.retryAll(config)
-            Dialog.show("自动转写已恢复", "没转成功的录音正在后台重新转写。")
-        }
-    }
-
-    /// 检查条件；缺哪一项就说哪一项，并给对应的按钮。next 说明处理完点哪里，stays 说明现在是什么状态。
-    private func check(retry: Selector, next: String, stays: String, then ready: @escaping () -> Void) {
-        checking = true
-        let config = self.config
-        DispatchQueue.global(qos: .userInitiated).async {
-            let r = Transcriber.check(config)
-            DispatchQueue.main.async { [self] in
-                checking = false
-                switch r {
-                case .ready: ready()
-                case .busy: Dialog.show("转写服务正在忙", "请过一会儿再点。\n\n\(stays)")
-                case .problem(let e): explain(e, retry, next, stays)
-                }
-            }
-        }
-    }
-
-    private func explain(_ e: EngineError, _ retry: Selector, _ next: String, _ stays: String) {
-        func ask(_ title: String, _ text: String, _ button: String, _ action: @escaping () -> Void) {
-            Dialog.show(title, "\(text)\n\n\(stays)", buttons: [button, "以后再说"]) { if $0 == 0 { action() } }
-        }
-        let again = { [self] in _ = perform(retry) }
-        switch e.kind {
-        case .egoMissing:
-            ask("没有安装 ego 浏览器", "自动转写要通过 ego 浏览器使用你的阿里通义听悟账号。\n请先下载安装 ego 浏览器，在里面登录阿里通义听悟，再\(next)。", "下载 ego") { [self] in openEgoDownload() }
-        case .browser:
-            ask("连不上 ego 浏览器", "ego 浏览器已经安装，但现在连不上。\n请打开 ego 浏览器，等它启动完，再\(next)。", "打开 ego") { Ego.open() }
-        case .needLogin:
-            ask("阿里通义听悟还没有登录", "ego 浏览器正常，但里面的阿里通义听悟没有登录。\n请在 ego 浏览器里登录，再\(next)。", "去登录") { [self] in Ego.open(config.manualTranscribeURL) }
-        case .network, .timeout:
-            ask("网络不通，连不上阿里通义听悟", "ego 浏览器正常，但打不开阿里通义听悟。这时看不出有没有登录。\n请检查网络后重试。", "重试", again)
-        case .failed, .stopped:
-            ask("阿里通义听悟返回了错误", "\(e.message.prefix(200))\n\n可以稍后重试，或用「手工转写（阿里通义听悟）」。", "重试", again)
-        }
-    }
-    @objc private func openEgoDownload() { open(config.egoDownloadURL) }
-    @objc private func openManualTranscribe() { open(config.manualTranscribeURL) }
     @objc private func openProductPage() { open(config.productPageURL) }
     @objc private func donate() { DonateWindow.show() }
-    @objc private func checkUpdate() { UpdateChecker.check(repo: config.updateRepo) }
-    @objc private func noop() {}
+    @objc private func checkUpdate() { Updater.shared.check() }
     @objc private func quit() { controller.shutdown(); exit(0) }
 
     private func open(_ s: String) { if let u = URL(string: s) { NSWorkspace.shared.open(u) } }
@@ -213,12 +161,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let headless = CommandLine.arguments.contains("--headless")
         let installable = !headless && Instance.homeOverride == nil
         if installable, AutoStart.warnIfMisplaced() { exit(0) }
-        let config = Config.load()
+        let config = Config.read()
         controller = Controller(config: config)
         // 先出图标；监听、登记自启、弹窗都排在后面，不挡它
         if !headless {
             bar = StatusBar(controller: controller, config: config)
-            controller.onUIChange = { [weak self] s in self?.bar?.update(s) }
+            controller.onUIChange = { [weak self] s in self?.bar?.update(s); Updater.shared.busyChanged() }
         }
         DispatchQueue.main.async { [self] in
             if let bar {
@@ -244,15 +192,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // 更新程序（或注销、关机）请求退出：先把正在录的文件收好
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if Updater.shared.mayTerminate() { return .terminateNow }
+        DispatchQueue.main.async { Updater.shared.terminationRefused() }
+        return .terminateCancel
+    }
+    func applicationWillTerminate(_ n: Notification) { controller.shutdown() }
+
+    /// 正在忙什么（不能替换程序、不该弹更新提醒），nil = 空闲
+    private var busyReason: String? {
+        if controller.isRecording { return "正在录音" }
+        if Transcriber.isRunning { return "正在转写" }
+        if case .installing = Transcriber.model { return "正在下载语音转文字模型" }
+        return nil
+    }
+
     private func begin(headless: Bool, installable: Bool) {
+        let upgrade = Config.upgradeInfo()
+        if let upgrade { Queue.adoptOld(since: upgrade.since) }
+        try? Config.read().save()   // 补齐字段、去掉旧字段。接手旧队列之后才写，中途退出也能重来
+        if !headless { Notifier.listen() }
         controller.start()
+        Transcriber.start()
         if installable {
             AutoStart.announceReady()
-            DispatchQueue.global(qos: .utility).async { AutoStart.ensureTranscribeAgent(); AutoStart.retireOldApp() }
+            DispatchQueue.global(qos: .utility).async { AutoStart.retireTranscribeAgent(); AutoStart.retireOldApp() }
+        }
+        if installable {
+            Transcriber.onIdle = { DispatchQueue.main.async { Updater.shared.busyChanged() } }
+            Updater.shared.start(productPage: URL(string: Config.read().productPageURL)) { [unowned self] in busyReason }
         }
         if !headless {
             DispatchQueue.main.async {
-                Welcome.showOnce { Permissions.checkOnLaunch() }
+                Updater.shared.reportLastInstall { LiveGuide.showOnLaunch() }   // 一个接一个，不叠在一起
             }
         }
     }
@@ -295,31 +268,8 @@ if CommandLine.arguments.count == 4, CommandLine.arguments[1] == "--make-mix" {
     catch { print("生成混音失败：\(error)"); exit(1) }
 }
 
-// 转写服务：小望听听 --transcribe（由 LaunchAgent 启动，处理完队列就退出）
-if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--transcribe" {
-    let code = Transcriber.runWorker(config: Config.read())
-    Thread.sleep(forTimeInterval: 0.3)   // 等日志写完
-    exit(code)
-}
-
-// 重试：小望听听 --transcribe-retry（失败的任务回到队列、清掉登录失效等待，立即跑一次）
-if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--transcribe-retry" {
-    Transcriber.retryAll(Config.read())
-    Thread.sleep(forTimeInterval: 0.3)
-    exit(0)
-}
-
-// 补转：小望听听 --transcribe-add <录音.m4a>...  入队后叫醒转写服务（自动转写要先开着）
-if CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--transcribe-add" {
-    for path in CommandLine.arguments.dropFirst(2) {
-        let audio = URL(fileURLWithPath: path)
-        let app = Transcriber.meta(of: audio)?.app ?? ""
-        print(Transcriber.enqueue(audio: audio, app: app) ? "已入队：\(audio.lastPathComponent)" : "已在队列中（不重复转写）：\(audio.lastPathComponent)")
-    }
-    Transcriber.kick()
-    Thread.sleep(forTimeInterval: 0.3)
-    exit(0)
-}
+// 0.4.2 及更早的转写服务会用这个参数定时启动程序。换上新版、还没打开过的那段时间里，什么都不做
+if CommandLine.arguments.contains("--transcribe") { exit(0) }
 
 // 注册开机自启：小望听听 --install-agents（scripts/install.sh 用）
 if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--install-agents" {
