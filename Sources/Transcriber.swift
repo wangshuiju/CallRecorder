@@ -1,7 +1,7 @@
 import Foundation
 
-/// 转写任务。一个录音一个文件：<工作目录>/jobs/<录音名>.json。文件存在即视为已入队，不会重复转写。
-/// 0.4.2 及更早的任务文件多几个字段，读的时候忽略。
+/// 转写任务。一个录音一个文件：<工作目录>/jobs/<录音名>.json（别的录音占了这个名字就加 _2）。同一个录音只入队一次。
+/// 0.4.2 及更早的任务文件多几个字段，读的时候忽略。0.5.2 及更早的没有 meta，录音信息在录音旁边的同名 .json 里。
 struct TranscribeJob: Codable {
     var audio: String
     var app: String
@@ -12,6 +12,7 @@ struct TranscribeJob: Codable {
     var doneAt: Date?
     var outputs: [String] = []       // 写逐字稿之前先记下来：只覆盖自己写过的文件
     var notify: Bool?                // true = 结果还没通知用户。一个录音只通知一次
+    var meta: Meta?                  // 录音信息，写逐字稿开头的会议基础信息用。不再放在用户的文件夹里
 }
 
 /// 转写队列。录音程序（入队、看状态）和转写程序（逐个处理）共用。
@@ -26,24 +27,33 @@ enum Queue {
     private static let dec: JSONDecoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }()
 
     static func base(_ audio: URL) -> String { audio.deletingPathExtension().lastPathComponent }
-    /// 要写的两个逐字稿：<录音名>_逐字稿.txt / .md
-    static func transcripts(_ audio: URL) -> [URL] { named(audio, "_逐字稿") }
-    /// 录音旁边有没有逐字稿。以前的版本用录音同名的 .txt / .md，也认
+    /// 要写的逐字稿：<录音名>_逐字稿.txt（会议基础信息在开头）
+    static func transcript(_ audio: URL) -> URL { named(audio, "_逐字稿")[0] }
+    /// 录音旁边有没有逐字稿。0.5.2 及更早还写 _逐字稿.md，更早的版本用录音同名的 .txt / .md，都认
     static func hasTranscript(_ audio: URL) -> Bool {
-        (transcripts(audio) + named(audio, "")).contains { FileManager.default.fileExists(atPath: $0.path) }
+        (named(audio, "_逐字稿") + named(audio, "")).contains { FileManager.default.fileExists(atPath: $0.path) }
     }
     private static func named(_ audio: URL, _ suffix: String) -> [URL] {
         let stem = audio.deletingPathExtension().path + suffix
         return ["txt", "md"].map { URL(fileURLWithPath: "\(stem).\($0)") }
     }
 
+    /// 返回新写的任务文件；这个录音已经在队列里时返回 nil。
+    /// 不同文件夹里的录音可能同名（例：同一分钟里挂断又重拨，两通都是 1min），任务文件加 _2 区分，后一通照样转
     @discardableResult
-    static func enqueue(audio: URL, app: String, notify: Bool) -> Bool {
-        let url = jobsDir.appendingPathComponent(base(audio) + ".json")
-        guard !FileManager.default.fileExists(atPath: url.path) else { return false }
-        save(TranscribeJob(audio: audio.path, app: app, recordedAt: Date(), notify: notify), to: url)
+    static func enqueue(audio: URL, app: String, meta: Meta?, notify: Bool) -> URL? {
+        var file = jobsDir.appendingPathComponent(base(audio) + ".json"), i = 2
+        while FileManager.default.fileExists(atPath: file.path) {
+            if load(file)?.audio == audio.path { return nil }
+            file = jobsDir.appendingPathComponent("\(base(audio))_\(i).json"); i += 1
+        }
+        save(TranscribeJob(audio: audio.path, app: app, recordedAt: Date(), notify: notify, meta: meta), to: file)
         Log.info("转写入队：\(audio.lastPathComponent)")
-        return true
+        return file
+    }
+
+    private static func load(_ url: URL) -> TranscribeJob? {
+        (try? Data(contentsOf: url)).flatMap { try? dec.decode(TranscribeJob.self, from: $0) }
     }
 
     static func save(_ job: TranscribeJob, to url: URL) {
@@ -57,7 +67,7 @@ enum Queue {
     static func jobs() -> [(url: URL, job: TranscribeJob)] {
         ((try? FileManager.default.contentsOfDirectory(at: jobsDir, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.pathExtension == "json" }
-            .compactMap { u in (try? Data(contentsOf: u)).flatMap { try? dec.decode(TranscribeJob.self, from: $0) }.map { (u, $0) } }
+            .compactMap { u in load(u).map { (u, $0) } }
             .sorted { $0.1.recordedAt < $1.1.recordedAt }
     }
 

@@ -200,7 +200,7 @@ PY
   afconvert -f m4af -d aac "$W/long.wav" "$d/长.m4a"
   echo "{\"audio\":\"$d/长.m4a\",\"app\":\"模拟通话\",\"recordedAt\":\"2026-12-19T03:00:00Z\",\"status\":\"pending\",\"attempts\":0,\"outputs\":[]}" > "$HOME_DIR/transcribe/jobs/长.json"
   fresh "$A"; start_app "$A"; go; check "转写时点更新：下载好后等着" wait_ui "新版本已经准备好｜正在转写" 20; check "转写时没有替换" [ "$(disk_build "$A")" = 1000 ]
-  check "转写完自动装好" wait_ui "窗口：已更新到 0.5.1" 120; check "逐字稿已经转好，没有被打断" [ "$(grep -c "转写：.* 完成" "$LOG")/$(ls "$d" | grep -c 逐字稿)" = 1/2 ]
+  check "转写完自动装好" wait_ui "窗口：已更新到 0.5.1" 120; check "逐字稿已经转好，没有被打断（只有一个 txt）" [ "$(grep -c "转写：.* 完成" "$LOG")/$(ls "$d" | grep -c 逐字稿)" = 1/1 ]
   rm -rf "$W/结果" "$HOME_DIR/transcribe/jobs"
   mv "$HOME_DIR/models" "$W/models-aside"; fresh "$A"; printf 0.5.0 > "$HOME_DIR/.guide-seen"; start_app "$A"; click 下载模型; wait_ui "开始下载模型" 5; sleep 1; go
   check "下载模型时点更新：等着" wait_ui "新版本已经准备好｜正在下载语音转文字模型" 20; check "下载模型时没有替换" [ "$(disk_build "$A")" = 1000 ]

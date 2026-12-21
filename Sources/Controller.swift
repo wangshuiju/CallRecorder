@@ -190,8 +190,8 @@ final class Controller {
         publish()
     }
 
-    /// 结果文件夹里的分段目录 → 合并成正式 m4a（不重新编码）→ 删除分段 → 写 sidecar json → 触发回调。
-    /// 所有产物都在同一个结果文件夹里。
+    /// 结果文件夹里的分段目录 → 合并成正式 m4a（不重新编码）→ 删除分段 → 入转写队列（录音信息记在任务里）→ 触发回调。
+    /// 结果文件夹里只有录音和之后的逐字稿 txt，没有用户看得到的 .json。
     private func save(dir: URL, app: TargetApp, start: Date, end: Date, active: Double?, result r: Recorder.Result?, reason: String) {
         let temp = dir.appendingPathComponent(Naming.segmentsDir)
         let staging = dir.appendingPathComponent(".合并中.m4a")
@@ -227,13 +227,10 @@ final class Controller {
                         remotePeakDb: r.map { Naming.db($0.remotePeak) } ?? "未知",
                         stopReason: reason,
                         transcriptDir: dir.path)
-        let metaURL = finalURL.deletingPathExtension().appendingPathExtension("json")
-        let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try? enc.encode(meta).write(to: metaURL, options: .atomic)
         Log.info("录音已保存：\(finalURL.path)（\(Int(seconds))s）")
-        runHook(audio: finalURL, meta: metaURL)
         // 还没装模型也入队，装好后接着转。转写在单独的程序里做，录音程序不常驻这些工作
-        Queue.enqueue(audio: finalURL, app: app.name, notify: true)
+        let job = Queue.enqueue(audio: finalURL, app: app.name, meta: meta, notify: true)
+        runHook(audio: finalURL, job: job)
         DispatchQueue.main.async { Transcriber.kick() }
     }
 
@@ -268,7 +265,7 @@ final class Controller {
     }
 
     /// 下一阶段接转写的出口：录音完成后执行用户配置的命令。
-    private func runHook(audio: URL, meta: URL) {
+    private func runHook(audio: URL, job: URL?) {
         let cmd = config.onFinishedCommand.trimmingCharacters(in: .whitespaces)
         guard !cmd.isEmpty else { return }
         let p = Process()
@@ -276,7 +273,7 @@ final class Controller {
         p.arguments = ["-c", cmd]
         var env = ProcessInfo.processInfo.environment
         env["CALLREC_AUDIO"] = audio.path
-        env["CALLREC_META"] = meta.path
+        env["CALLREC_META"] = job?.path   // 转写任务文件，录音信息在 meta 字段
         p.environment = env
         do { try p.run(); Log.info("已触发完成回调：\(cmd)") } catch { Log.error("完成回调执行失败：\(error)") }
     }
@@ -287,7 +284,7 @@ final class Controller {
     }
 }
 
-/// 每个录音文件旁边的同名 .json，供转写引擎读取。
+/// 录音信息。现在记在转写任务里（TranscribeJob.meta）；0.5.2 及更早写在录音旁边的同名 .json，旧文件只读不改。
 struct Meta: Codable {
     var audioFile: String
     var app: String
@@ -306,71 +303,10 @@ struct Meta: Codable {
     var stopReason: String
     var transcriptDir: String   // 逐字稿所在文件夹（就是录音所在的结果文件夹）
 
-    /// 录音旁边的同名 json
+    /// 0.5.2 及更早：录音旁边的同名 json
     static func load(_ audio: URL) -> Meta? {
         (try? Data(contentsOf: audio.deletingPathExtension().appendingPathExtension("json")))
             .flatMap { try? JSONDecoder().decode(Meta.self, from: $0) }
-    }
-}
-
-enum Naming {
-    private static func fmt(_ f: String) -> DateFormatter {
-        let d = DateFormatter(); d.locale = Locale(identifier: "en_US_POSIX"); d.dateFormat = f; return d
-    }
-    private static let dayF = fmt("yyyy-MM-dd")
-    private static let timeF = fmt("HH-mm-ss")
-    private static let dayTimeF = fmt("yyyy-MM-dd HH-mm-ss")
-    private static let stampF = fmt("yyyyMMdd_HHmm")
-    private static let isoF = ISO8601DateFormatter()
-
-    /// 结果文件夹里放录音中分段的隐藏子目录（seg_00001.aac …），录完合并后删除
-    static let segmentsDir = ".录音中"
-    static func day(_ d: Date) -> String { dayF.string(from: d) }
-
-    /// 一次通话的结果文件夹：<根>/2026-12-17/14-00-05_腾讯会议/（24 小时制，同一秒重名时加 _2）
-    static func sessionDir(root: URL, start: Date, app: String) -> URL {
-        let day = root.appendingPathComponent(dayF.string(from: start))
-        let base = "\(timeF.string(from: start))_\(app)"
-        var url = day.appendingPathComponent(base)
-        var i = 2
-        while FileManager.default.fileExists(atPath: url.path) { url = day.appendingPathComponent("\(base)_\(i)"); i += 1 }
-        return url
-    }
-
-    /// 从「2026-12-17」+「14-00-05_腾讯会议」解析出开始时间和软件名
-    static func parseSessionDir(day: String, name: String) -> (Date, String)? {
-        let parts = name.split(separator: "_", maxSplits: 1)
-        guard parts.count == 2, let d = dayTimeF.date(from: "\(day) \(parts[0])") else { return nil }
-        return (d, String(parts[1]))
-    }
-    /// 给人看的通话开始时间：今天的写「14:05」，以前的写「12月18日 14:05」
-    static func spoken(_ start: Date) -> String {
-        fmt(Calendar.current.isDateInToday(start) ? "HH:mm" : "M月d日 HH:mm").string(from: start)
-    }
-    /// 一个转写任务的通话开始时间，从结果文件夹名取
-    static func start(of job: TranscribeJob) -> Date {
-        let dir = URL(fileURLWithPath: job.audio).deletingLastPathComponent()
-        return parseSessionDir(day: dir.deletingLastPathComponent().lastPathComponent, name: dir.lastPathComponent)?.0 ?? job.recordedAt
-    }
-    static func stamp(_ d: Date) -> String { stampF.string(from: d) }
-    static func iso(_ d: Date) -> String { isoF.string(from: d) }
-
-    /// 例：20261217_1400_腾讯会议_45min
-    static func fileBase(start: Date, app: String, seconds: Double) -> String {
-        "\(stamp(start))_\(app)_\(max(1, Int((seconds / 60).rounded())))min"
-    }
-
-    static func uniqueURL(dir: URL, base: String, ext: String) -> URL {
-        var url = dir.appendingPathComponent(base).appendingPathExtension(ext)
-        var i = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = dir.appendingPathComponent("\(base)_\(i)").appendingPathExtension(ext); i += 1
-        }
-        return url
-    }
-
-    static func db(_ peak: Float) -> String {
-        peak <= 0 ? "-inf" : String(format: "%.1f", 20 * log10(peak))
     }
 }
 

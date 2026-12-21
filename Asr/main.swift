@@ -29,8 +29,8 @@ case "--install-model":
     watch.cancel()
 case "--transcribe-add" where args.count > 1:
     for path in args.dropFirst() {
-        let audio = URL(fileURLWithPath: path)
-        print(Queue.enqueue(audio: audio, app: Meta.load(audio)?.app ?? "", notify: false) ? "已入队：\(audio.lastPathComponent)" : "已在队列中，不重复转写：\(audio.lastPathComponent)")
+        let audio = URL(fileURLWithPath: path), meta = Meta.load(audio)   // 0.5.2 及更早的录音旁边有同名 .json
+        print(Queue.enqueue(audio: audio, app: meta?.app ?? "", meta: meta, notify: false) != nil ? "已入队：\(audio.lastPathComponent)" : "已在队列中，不重复转写：\(audio.lastPathComponent)")
     }
     code = Worker.run()
 case "--transcribe-retry":

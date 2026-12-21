@@ -1,8 +1,8 @@
 import Foundation
 
 /// 配置文件：~/Library/Application Support/CallRecorder/config.json（首次运行自动生成）。
-struct Config: Codable {
-    /// 结果根目录。一次通话的所有文件（录音、json、逐字稿、录音中的分段）都在
+struct Config: Codable, Equatable {
+    /// 结果根目录。一次通话的所有文件（录音、逐字稿、录音中的分段）都在
     /// <outputRoot>/YYYY-MM-DD/HH-mm-ss_软件/ 这一个文件夹里。支持 ~ 开头。
     var outputRoot = Instance.isOfficial ? "~/Documents/通话录音" : Config.dir.appendingPathComponent("结果").path
     /// 结束冷却窗口：软件放开麦克风后，再等这么多秒仍未恢复才判定通话结束
@@ -14,15 +14,30 @@ struct Config: Codable {
     var segmentMinutes: Double = 10
     /// AAC 码率（bit/s），立体声
     var bitrate = 64000
-    /// 录音完成后执行的命令（/bin/sh -c），可用环境变量 CALLREC_AUDIO、CALLREC_META。留空则不执行
+    /// 录音完成后执行的命令（/bin/sh -c），可用环境变量 CALLREC_AUDIO（录音）、CALLREC_META（转写任务文件，录音信息在 meta 字段）。留空则不执行
     var onFinishedCommand = ""
     /// 菜单「产品介绍」打开的官网产品页
     var productPageURL = "https://www.wangshuiju.com/solutions/call-recorder/"
-    var apps: [TargetApp] = [
+    var apps = Config.defaultApps
+    /// 软件清单的版本。比文件里的新，说明升级后多了新软件，读配置时补上（只补一次：用户之后手动关掉的不会再被加回来）。
+    var appsVersion = Config.currentAppsVersion
+
+    static let wecom = TargetApp(name: "企业微信", bundleID: "com.tencent.WeWorkMac", appPath: "/Applications/企业微信.app")
+    static let defaultApps = [
         TargetApp(name: "微信", bundleID: "com.tencent.xinWeChat", appPath: "/Applications/WeChat.app"),
         TargetApp(name: "钉钉", bundleID: "com.alibaba.DingTalkMac", appPath: "/Applications/DingTalk.app"),
         TargetApp(name: "腾讯会议", bundleID: "com.tencent.meeting", appPath: "/Applications/TencentMeeting.app"),
+        wecom,
     ]
+    /// 1 = 0.5.1 及更早（微信、钉钉、腾讯会议）；2 = 加了企业微信
+    static let currentAppsVersion = 2
+
+    /// 把旧版本写的软件清单补到当前版本。原有项目（含用户改过的）原样保留。
+    static func migrate(apps: [TargetApp], from version: Int) -> [TargetApp] {
+        var apps = apps
+        if version < 2, !apps.contains(where: { $0.name == wecom.name }) { apps.append(wecom) }
+        return apps
+    }
 
     /// 环境变量 CALLRECORDER_HOME 可指定另一套配置和日志目录（用于和正式实例并行跑测试实例）。
     static let dir = Instance.homeOverride
@@ -63,7 +78,7 @@ struct Config: Codable {
     private enum LegacyKeys: String, CodingKey { case tingwuFolder }
 
     private enum CodingKeys: String, CodingKey {
-        case outputRoot, cooldownSeconds, minDurationSeconds, segmentMinutes, bitrate, onFinishedCommand, productPageURL, apps
+        case outputRoot, cooldownSeconds, minDurationSeconds, segmentMinutes, bitrate, onFinishedCommand, productPageURL, apps, appsVersion
     }
 
     init() {}
@@ -85,7 +100,9 @@ struct Config: Codable {
         bitrate = try c.decodeIfPresent(Int.self, forKey: .bitrate) ?? d.bitrate
         onFinishedCommand = try c.decodeIfPresent(String.self, forKey: .onFinishedCommand) ?? d.onFinishedCommand
         productPageURL = try builtIn(.productPageURL, d.productPageURL)
-        apps = try c.decodeIfPresent([TargetApp].self, forKey: .apps) ?? d.apps
+        let from = try c.decodeIfPresent(Int.self, forKey: .appsVersion) ?? 1
+        // 文件里没有 apps（从没写过）用当前默认；有就按它的版本补新软件
+        apps = try c.decodeIfPresent([TargetApp].self, forKey: .apps).map { Self.migrate(apps: $0, from: from) } ?? d.apps
     }
 
     /// 程序自带的固定地址只有被用户改过才写进文件。要是把默认值也写进去，以后程序换了地址，
@@ -103,6 +120,7 @@ struct Config: Codable {
         try c.encode(bitrate, forKey: .bitrate)
         try c.encode(onFinishedCommand, forKey: .onFinishedCommand)
         try c.encode(apps, forKey: .apps)
+        try c.encode(appsVersion, forKey: .appsVersion)
         try builtIn(.productPageURL, productPageURL, d.productPageURL)
     }
 }

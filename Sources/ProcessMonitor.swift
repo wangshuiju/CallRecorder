@@ -51,10 +51,16 @@ final class ProcessMonitor {
     }
 
     private func appFor(pid: pid_t, bundleID: String?) -> TargetApp? {
-        if let b = bundleID, let t = targets.first(where: { b == $0.bundleID || b.hasPrefix($0.bundleID + ".") }) { return t }
         var buf = [CChar](repeating: 0, count: 4096)
-        guard proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 else { return nil }
-        let path = String(cString: buf)
+        let path = proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : nil
+        return Self.match(targets, bundleID: bundleID, path: path)
+    }
+
+    /// 判定一个音频进程属于哪个软件：Bundle ID 等于或以「主 Bundle ID.」开头，或可执行文件在该软件的 .app 里。
+    /// 路径这条不能省：企业微信的子进程 Bundle ID 带团队前缀（88L2Q4487U.com.tencent.wework.helper），只靠 Bundle ID 认不出。
+    static func match(_ targets: [TargetApp], bundleID: String?, path: String?) -> TargetApp? {
+        if let b = bundleID, let t = targets.first(where: { b == $0.bundleID || b.hasPrefix($0.bundleID + ".") }) { return t }
+        guard let path else { return nil }
         return targets.first { path.hasPrefix($0.appPath + "/") }
     }
 

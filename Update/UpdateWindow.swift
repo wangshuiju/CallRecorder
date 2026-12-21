@@ -13,6 +13,7 @@ final class UpdateWindow {
     }
 
     private static let textWidth: CGFloat = 340
+    private static let margin: CGFloat = 24   // 内容到窗口四边的留白
     private var window: NSWindow?
     private var bar: NSProgressIndicator?
     private var detail: NSTextField?
@@ -96,15 +97,25 @@ final class UpdateWindow {
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 10
+        if !p.buttons.isEmpty, rows.count >= 2 { column.setCustomSpacing(18, after: rows[rows.count - 2]) }   // 按钮和上面的内容拉开一点
         for r in rows where !(r is NSButton) { r.widthAnchor.constraint(equalToConstant: Self.textWidth).isActive = true }
 
         let icon = NSImageView(image: NSApp.applicationIconImage)
         icon.widthAnchor.constraint(equalToConstant: 64).isActive = true
         icon.heightAnchor.constraint(equalToConstant: 64).isActive = true
-        let all = NSStackView(views: [icon, column])
-        all.alignment = .top
-        all.spacing = 18
-        all.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 18, right: 22)
+        // 用约束把四周留白写死。不用 NSStackView.edgeInsets：图标和文字顶对齐时，底部留白不算进高度，按钮会贴着窗口底边
+        let all = NSView()
+        for v in [icon, column] { v.translatesAutoresizingMaskIntoConstraints = false; all.addSubview(v) }
+        let m = Self.margin
+        NSLayoutConstraint.activate([
+            icon.leadingAnchor.constraint(equalTo: all.leadingAnchor, constant: m),
+            icon.topAnchor.constraint(equalTo: all.topAnchor, constant: m),
+            column.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 18),
+            column.topAnchor.constraint(equalTo: all.topAnchor, constant: m),
+            column.trailingAnchor.constraint(equalTo: all.trailingAnchor, constant: -m),
+            column.bottomAnchor.constraint(equalTo: all.bottomAnchor, constant: -m),
+            icon.bottomAnchor.constraint(lessThanOrEqualTo: all.bottomAnchor, constant: -m),
+        ])
         return all
     }
 

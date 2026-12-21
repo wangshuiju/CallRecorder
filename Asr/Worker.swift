@@ -51,7 +51,7 @@ enum Worker {
         var job = old
         let audio = URL(fileURLWithPath: job.audio), name = Queue.base(audio)
         let fm = FileManager.default
-        let part = partsDir.appendingPathComponent(name + ".jsonl")
+        let part = partsDir.appendingPathComponent(url.deletingPathExtension().lastPathComponent + ".jsonl")   // 和任务文件同名：录音同名也不会串
         func finish(_ note: String) {
             job.status = "done"; job.doneAt = Date(); job.attempts = 0; job.lastError = nil
             Queue.save(job, to: url)
@@ -80,7 +80,7 @@ enum Worker {
         Log.info("转写：开始 \(name)" + (offset > 0 ? "，从 \(offset / Transcript.sampleRate) 秒处接着转" : ""))
 
         // 0.3 及更早的录音左右分开，先合成双方都有的声音（对方太小声时会放大），用完即删
-        let meta = Meta.load(audio)
+        let meta = job.meta ?? Meta.load(audio)   // 0.5.2 及更早的录音：信息在录音旁边的同名 .json
         let split = meta != nil && meta?.mixed != true
         let mix = mixDir.appendingPathComponent(audio.lastPathComponent)
         defer { try? fm.removeItem(at: mix) }
@@ -103,12 +103,11 @@ enum Worker {
         }
 
         let t = Transcript(seconds: Double(file.length) / file.processingFormat.sampleRate, sentences: sentences.filter { !$0.text.isEmpty })
-        let outs = Queue.transcripts(audio)
+        let out = Queue.transcript(audio)
         if hasForeignTranscript(job) { return finish("转写期间已有逐字稿，不覆盖") }
-        job.outputs = outs.map { $0.path }
+        job.outputs = [out.path]
         Queue.save(job, to: url)
-        try write(t.plainText, to: outs[0])
-        try write(t.markdown(audio: audio, meta: meta), to: outs[1])
+        try write(t.text(audio: audio, app: job.app, meta: meta), to: out)
         finish(String(format: "完成，录音 %.0fs，用时 %.0fs，%d 句", t.seconds, Date().timeIntervalSince(started), t.sentences.count))
     }
 
