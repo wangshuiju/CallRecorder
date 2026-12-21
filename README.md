@@ -10,6 +10,20 @@
 
 **[⬇ 下载 Mac 版（M 芯片和 Intel 通用）](https://github.com/wangshuiju/CallRecorder/releases/latest/download/CallRecorder.dmg)** · Windows 版即将推出 · [产品介绍](https://www.wangshuiju.com/solutions/call-recorder/)
 
+> [!CAUTION]
+> **如果提示打不开，请按下面步骤打开系统设置，允许它打开。**
+> 第一次打开时，Mac 可能弹出「Apple 无法验证“小望听听”…」。这是正常的：作者还没来得及购买苹果开发者账号，所以被系统拦截。
+>
+> 1. 点弹窗里的「完成」。**不要**点「移到废纸篓」。
+> 2. 打开「系统设置 › 隐私与安全性」，滚到最下面，点「仍要打开」。
+> 3. 输入开机密码确认。以后双击就能直接用，只需要做一次。
+>
+> 「隐私与安全性」里没有「仍要打开」按钮？打开「终端」，执行下面这行，再双击打开：
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/小望听听.app
+> ```
+
 ## 解决什么问题
 
 - **几点约的？**：电话里说好明天上门，过后想不起是几点。
@@ -117,16 +131,7 @@ cd CallRecorder
 下载 [CallRecorder.dmg](https://github.com/wangshuiju/CallRecorder/releases/latest/download/CallRecorder.dmg)（[历史版本](https://github.com/wangshuiju/CallRecorder/releases)）。当前版本 0.5.2，约 21 MB。
 
 1. 双击打开 dmg，把「小望听听」拖到「Applications（应用程序）」。
-2. 打开「应用程序」文件夹，双击「小望听听」。系统会拦下它，点「完成」，不要点「移到废纸篓」。
-3. 打开「系统设置 › 隐私与安全性」，滚到最下面，找到「已阻止“小望听听”以保护 Mac」，点「仍要打开」，输入开机密码。
-
-**为什么会被系统拦住**：软件免费开源，作者还没有购买 Apple 开发者证书，所以第一次打开要手动放行。只需要做一次。
-
-没有「仍要打开」按钮时，打开「终端」，执行下面这行，再双击打开：
-
-```bash
-xattr -dr com.apple.quarantine /Applications/小望听听.app
-```
+2. 打开「应用程序」文件夹，双击「小望听听」。如果系统拦下它，按本页最上方的红色提示放行。
 
 ### 第一次打开：授权和下载模型
 
