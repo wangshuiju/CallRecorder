@@ -100,6 +100,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         add("查看转换结果文件夹", #selector(openRoot))
         menu.addItem(.separator())
         add("产品介绍", #selector(openProductPage))
+        add("推荐给朋友", #selector(recommend))
         add("打赏作者", #selector(donate))
         add(Updater.shared.menuTitle, #selector(checkUpdate))
         add("设置…", #selector(showConfig))
@@ -181,6 +182,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
     }
 
     @objc private func openProductPage() { open(config.productPageURL) }
+    @objc private func recommend() { Share.recommend(productPage: config.productPageURL) }
     @objc private func donate() { DonateWindow.show() }
     @objc private func checkUpdate() { Updater.shared.check() }
     @objc private func quit() { controller.shutdown(); exit(0) }

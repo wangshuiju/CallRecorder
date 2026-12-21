@@ -18,14 +18,9 @@ enum AppInfo {
 }
 
 /// 打赏小窗口：优先显示设计好的打赏卡片图（Resources/donate/donate-card.png），窗口按图片比例自适应；
-/// 卡片图缺失时，退回两张收款码 + 一句随机的求 token 文案。
+/// 卡片图缺失时，退回两张收款码 + 一句咖啡文案。
 final class DonateWindow: NSObject, NSWindowDelegate {
-    static let lines = [
-        "请打赏我一点 token 费吧 🙏",
-        "请支持作者的开发 token",
-        "你的支持，是我 Claude 爆发的动力 💥",
-        "作者的 token 快烧光了，你的支持可以让我们走得更远",
-    ]
+    static let title = "如果你觉得好用，就请作者喝杯咖啡吧。"
     private static var shared: DonateWindow?
     private let window: NSWindow
 
@@ -67,15 +62,15 @@ final class DonateWindow: NSObject, NSWindowDelegate {
     }
 
     private static func codesView() -> NSView {
-        let title = NSTextField(labelWithString: lines.randomElement()!)
-        title.font = .boldSystemFont(ofSize: 18)
-        title.alignment = .center
+        let heading = NSTextField(labelWithString: Self.title)
+        heading.font = .boldSystemFont(ofSize: 18)
+        heading.alignment = .center
         let sub = NSTextField(labelWithString: "打赏完全自愿，不打赏也能一直免费用。录音只存在你自己的电脑上。")
         sub.textColor = .secondaryLabelColor
         sub.alignment = .center
         let codes = NSStackView(views: [code("wechat-pay", "微信"), code("alipay", "支付宝")])
         codes.spacing = 24
-        let stack = NSStackView(views: [title, codes, sub])
+        let stack = NSStackView(views: [heading, codes, sub])
         stack.orientation = .vertical
         stack.spacing = 14
         stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)

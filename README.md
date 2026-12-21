@@ -104,7 +104,7 @@ cd CallRecorder
 
 ### 方式二：下载最新版安装包
 
-下载 [CallRecorder.dmg](https://github.com/wangshuiju/CallRecorder/releases/latest/download/CallRecorder.dmg)（[历史版本](https://github.com/wangshuiju/CallRecorder/releases)）。当前版本 0.5.0，约 21 MB。
+下载 [CallRecorder.dmg](https://github.com/wangshuiju/CallRecorder/releases/latest/download/CallRecorder.dmg)（[历史版本](https://github.com/wangshuiju/CallRecorder/releases)）。当前版本 0.5.1，约 21 MB。
 
 1. 双击打开 dmg，把「小望听听」拖到「Applications（应用程序）」。
 2. 打开「应用程序」文件夹，双击「小望听听」。系统会拦下它，点「完成」，不要点「移到废纸篓」。
@@ -215,7 +215,7 @@ xattr -dr com.apple.quarantine /Applications/小望听听.app
 - 同一时间只录一个软件。
 - 合上笔记本盖子时，系统会停掉音频，录音随之结束并保存。
 - 逐字稿由模型识别，会有错字。人名、金额、日期请对照录音核对。
-- 0.5.0 在 Intel 芯片和 M 芯片的 Mac 上测过，正常。
+- 0.5.0 在 Intel 芯片和 M 芯片的 Mac 上测过，正常。0.5.1 只加了「推荐给朋友」菜单、改了打赏窗口文案，没有改录音和转写的代码，没有在 M 芯片上单独复测。
 - 蓝牙耳机在 0.5.0 上没有单独复测，0.5.0 没有改录音和合并的代码。
 
 想看实现、改配置文件、自己编译，见 [开发说明](docs/开发说明.md)。
@@ -228,13 +228,7 @@ xattr -dr com.apple.quarantine /Applications/小望听听.app
 
 ## 打赏作者
 
-作者的 token 快烧光了 🔥
-
-这个小工具是 AI 陪着写出来的，每一行都在烧 token。觉得好用，就请作者喝杯 token 吧：
-
-- 请打赏我一点 token 费吧 🙏
-- 你的支持，是我 Claude 爆发的动力 💥
-- 多一点 token，就能早一天做出 Windows 版和手机版
+如果你觉得好用，就请作者喝杯咖啡吧。
 
 <table>
   <tr>
