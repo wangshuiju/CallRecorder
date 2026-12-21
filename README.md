@@ -11,6 +11,9 @@
 **[⬇ 下载 Mac 版（M 芯片和 Intel 通用）](https://github.com/wangshuiju/CallRecorder/releases/latest/download/CallRecorder.dmg)** · Windows 版即将推出 · [产品介绍](https://www.wangshuiju.com/solutions/call-recorder/)
 
 > [!CAUTION]
+> **需要 macOS 15 或更高。** 如果提示「这个版本不能与此版本的 macOS 配合使用」，说明系统太旧。请打开「系统设置 › 通用 › 软件更新」，升级后再打开。[详细说明](https://github.com/wangshuiju/CallRecorder/issues/1)
+
+> [!CAUTION]
 > **如果提示打不开，请按下面步骤打开系统设置，允许它打开。**
 > 第一次打开时，Mac 可能弹出「Apple 无法验证“小望听听”…」。这是正常的：作者还没来得及购买苹果开发者账号，所以被系统拦截。
 >
