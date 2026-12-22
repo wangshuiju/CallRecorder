@@ -1,5 +1,5 @@
+import AppKit
 import CoreAudio
-import Foundation
 import IOKit.pwr_mgt
 
 /// 给菜单栏显示用的状态快照。
@@ -7,12 +7,19 @@ struct UIState {
     var recordingApp: String?
     var recordingSince: Date?
     var warning: String?
+    var memoOn = false          // 录音笔开着
+    var memoProblem: String?    // 录音笔开着，但现在录不到声音
+
+    var isRecording: Bool { recordingApp != nil || memoOn }
 }
 
 /// 通话判定状态机：
 /// - 开始：目标软件的任一进程开始使用麦克风（IsRunningInput = 1）。
 /// - 结束：该软件放开麦克风后，冷却窗口内没有再次使用，判定结束。
 /// 全部由 Core Audio 属性回调驱动，只在冷却期挂一个一次性定时器。
+///
+/// 录音笔（用户点菜单开始和结束，只录麦克风）和通话各用各的录音器，互不等待：
+/// 录音笔开着时来了通话，或者反过来，两份录音同时进行，各自完整，谁先结束都不影响另一个。
 final class Controller {
     private let queue = DispatchQueue(label: "callrecorder.controller")
     private var config: Config               // 正在用的设置；录音期间不变
@@ -28,6 +35,14 @@ final class Controller {
     private var stallCheck: DispatchSourceTimer?   // 只在录音中运行：检测录音设备卡死
     private static let stallInterval: Double = 10
     var onUIChange: ((UIState) -> Void)?
+    /// 录音笔没能开始，或者一点声音都没录到：参数是给用户看的原因。在主线程调用
+    var onMemoFailure: ((String) -> Void)?
+
+    private static let memoApp = TargetApp(name: Naming.memo, bundleID: "", appPath: "")
+    private var memo: Session?
+    private var memoCheck: DispatchSourceTimer?    // 只在录音笔录音中运行
+    private let memoSleepGuard = SleepGuard()
+    private var sleepObserver: NSObjectProtocol?
 
     private struct Session {
         let app: TargetApp
@@ -42,10 +57,15 @@ final class Controller {
         queue.async { self.recoverOrphans() }
         monitor = ProcessMonitor(targets: config.apps, queue: queue) { [weak self] s in self?.handle(s) }
         monitor.start()
-        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.followMic() }
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.followMic(); self?.memoFollowMic() }
         defaultInputListener = block
         var addr = CA.address(kAudioHardwarePropertyDefaultInputDevice)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block)
+        // 通话在睡眠时由软件放开麦克风来结束；录音笔没有这个信号，睡前自己收尾。系统会等这里做完再睡
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
+            guard let self else { return }
+            queue.sync { self.finishMemo(reason: "电脑睡眠") }
+        }
         Log.info("开始监听：\(config.apps.map { $0.name }.joined(separator: "、"))；冷却 \(Int(config.cooldownSeconds))s")
     }
 
@@ -69,11 +89,110 @@ final class Controller {
     }
 
     /// 此刻有没有在录音（含挂断后的等待和收尾）。界面状态会晚一点到，更新要替换程序前用这个确认
-    var isRecording: Bool { queue.sync { session != nil } }
+    var isRecording: Bool { queue.sync { session != nil || memo != nil } }
 
     /// 退出前同步收尾，保证文件完整。
     func shutdown() {
-        queue.sync { if self.session != nil { self.finish(reason: "程序退出") } }
+        queue.sync {
+            if self.session != nil { self.finish(reason: "程序退出") }
+            self.finishMemo(reason: "程序退出")
+        }
+    }
+
+    // MARK: - 录音笔
+
+    func startMemo() { queue.async { self.beginMemo() } }
+    func stopMemo() { queue.async { self.finishMemo(reason: "用户结束") } }
+
+    private func beginMemo() {
+        guard memo == nil else { return }
+        let now = Date()
+        let dir = Naming.sessionDir(root: config.rootURL, start: now, app: Naming.memo)
+        let temp = dir.appendingPathComponent(Naming.segmentsDir)
+        let rec = Recorder(segmentDir: temp, segmentSeconds: config.segmentMinutes * 60, bitrate: config.bitrate, processObjects: [], micOnly: true)
+        do {
+            guard CA.defaultInputDevice != kAudioObjectUnknown else { throw MemoError.noMic }
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try rec.start()
+        } catch {
+            Log.error("录音笔启动失败：\(error)")
+            _ = rec.stop()
+            removeFolder(dir)
+            failMemo((error as? MemoError)?.message ?? ((error as? RecorderError)?.isAudio == true
+                ? "麦克风打不开。请检查麦克风有没有接好，再点一次「录音笔」。" : "录音文件写不进去。请检查磁盘空间，以及「设置…」里保存录音的文件夹。"))
+            return
+        }
+        memo = Session(app: Self.memoApp, start: now, dir: dir, recorder: rec)
+        memoSleepGuard.hold(reason: "CallRecorder is recording a voice memo")
+        startMemoCheck(rec)
+        ui.memoOn = true
+        Log.info("开始录音：\(Naming.memo) -> \(temp.path)")
+        publish()
+    }
+
+    private enum MemoError: Error {
+        case noMic
+        var message: String { "没有找到麦克风。请接上麦克风，再点一次「录音笔」。" }
+    }
+
+    /// 每 5 秒看一次录音笔是不是真的在录：
+    /// - 没有数据：重建录音设备。从头到尾一点都没录到，重建一次还不行，就停下来告诉用户，不假装在录；
+    ///   录到过的不停，已经录下的都在，接着重试，菜单上写明现在录不到。
+    /// - 有数据，但 15 秒里全是静音（例如选中了没有声音的虚拟设备）：接着录，菜单上提醒。
+    private func startMemoCheck(_ rec: Recorder) {
+        var last: Int64 = 0, stalls = 0, checks = 0
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 5, repeating: 5, leeway: .milliseconds(500))
+        t.setEventHandler { [weak self] in
+            guard let self, memo?.recorder === rec else { return }
+            memoFollowMic()   // 换麦克风时系统的回调偶尔会漏，这里补一次
+            let now = rec.framesWritten
+            stalls = now == last ? stalls + 1 : 0
+            last = now
+            checks += 1
+            if stalls >= 2, now == 0 { return finishMemo(reason: "麦克风没有数据") }
+            if stalls > 0 { rec.restartIO() }
+            setMemoProblem(stalls >= 2 ? "录音笔现在录不到声音，请检查麦克风。已经录下的不会丢"
+                : checks >= 3 && rec.micPeakSoFar == 0 ? "录音笔没有听到任何声音，请检查麦克风" : nil)
+        }
+        t.resume()
+        memoCheck = t
+    }
+
+    private func setMemoProblem(_ p: String?) {
+        guard p != ui.memoProblem else { return }
+        ui.memoProblem = p
+        if let p { Log.error(p); Notifier.post(p + "。") } else { Log.info("录音笔恢复正常") }
+        publish()
+    }
+
+    /// 录音笔跟着系统默认麦克风走（插拔、连上蓝牙耳机、在系统设置里换）
+    private func memoFollowMic() {
+        guard let m = memo else { return }
+        m.recorder.switchMic(to: CA.defaultInputDevice)
+    }
+
+    private func finishMemo(reason: String) {
+        guard let m = memo else { return }
+        memo = nil
+        memoCheck?.cancel(); memoCheck = nil
+        memoSleepGuard.release()
+        ui.memoOn = false
+        ui.memoProblem = nil
+        let r = m.recorder.stop(), end = Date()
+        Log.info("停止录音（\(reason)）：\(Naming.memo) 文件时长 \(Int(r.seconds))s 峰值 麦克风=\(Naming.db(r.micPeak)) 丢弃帧=\(r.droppedFrames)")
+        // 用户主动录的，再短也保存。一点数据都没有才算没录上
+        if r.seconds == 0 {
+            removeFolder(m.dir)
+            failMemo("麦克风没有送来声音，这次没有录上。请检查麦克风，再点一次「录音笔」。")
+        } else {
+            save(dir: m.dir, app: m.app, start: m.start, end: end, active: r.seconds, result: r, reason: reason)
+        }
+        publish()
+    }
+
+    private func failMemo(_ why: String) {
+        DispatchQueue.main.async { self.onMemoFailure?(why) }
     }
 
     // MARK: - 状态机
@@ -208,7 +327,7 @@ final class Controller {
             return
         }
         // 异常退出后恢复的录音没有冷却信息，按合并后的实际时长判断
-        if active == nil, seconds < config.minDurationSeconds {
+        if active == nil, app != Self.memoApp, seconds < config.minDurationSeconds {
             discard(dir, reason: String(format: "恢复出的实际音频 %.1fs", seconds))
             return
         }
@@ -224,7 +343,7 @@ final class Controller {
                         mixed: mixed,
                         micDevice: r?.micDeviceName ?? "未知", micDeviceChanges: r?.deviceChanges ?? 0,
                         micPeakDb: r.map { Naming.db($0.micPeak) } ?? "未知",
-                        remotePeakDb: r.map { Naming.db($0.remotePeak) } ?? "未知",
+                        remotePeakDb: app == Self.memoApp ? "不录" : r.map { Naming.db($0.remotePeak) } ?? "未知",
                         stopReason: reason,
                         transcriptDir: dir.path)
         Log.info("录音已保存：\(finalURL.path)（\(Int(seconds))s）")
@@ -234,13 +353,18 @@ final class Controller {
         DispatchQueue.main.async { Transcriber.kick() }
     }
 
-    /// 误触发 / 没有音频：删掉整个结果文件夹（不送转写）；日期文件夹空了也删
+    /// 误触发 / 没有音频：删掉整个结果文件夹（不送转写）
     private func discard(_ dir: URL, reason: String) {
+        removeFolder(dir)
+        Log.info("\(reason) 不足 \(Int(config.minDurationSeconds))s，视为误触发，已删除 \(dir.lastPathComponent)")
+    }
+
+    /// 删掉一次录音的结果文件夹；日期文件夹空了也删
+    private func removeFolder(_ dir: URL) {
         let fm = FileManager.default
         try? fm.removeItem(at: dir)
         let day = dir.deletingLastPathComponent()
         if (try? fm.contentsOfDirectory(atPath: day.path))?.isEmpty == true { try? fm.removeItem(at: day) }
-        Log.info("\(reason) 不足 \(Int(config.minDurationSeconds))s，视为误触发，已删除 \(dir.lastPathComponent)")
     }
 
     /// 启动时恢复上次异常退出（崩溃、断电）留下的录音：扫描 <根>/YYYY-MM-DD/HH-mm-ss_软件/.录音中/。
@@ -254,7 +378,7 @@ final class Controller {
                 guard fm.fileExists(atPath: seg.path),
                       let (start, name) = Naming.parseSessionDir(day: day.lastPathComponent, name: dir.lastPathComponent) else { continue }
                 // 同一秒重名的文件夹带 _2 后缀：按前缀认回原软件
-                let app = config.apps.first { name == $0.name || name.hasPrefix($0.name + "_") }
+                let app = (config.apps + [Self.memoApp]).first { name == $0.name || name.hasPrefix($0.name + "_") }
                     ?? TargetApp(name: name, bundleID: "", appPath: "")
                 let end = (try? fm.contentsOfDirectory(at: seg, includingPropertiesForKeys: [.contentModificationDateKey]))?
                     .compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }.max() ?? Date()

@@ -217,6 +217,7 @@ PY
   serve good2; stop_app; make_app "$A" 0.5.0 1000; start_app_due "$A"; check "又有更新的版本：再提醒一次" wait_ui "有新版本 0.5.2.*不抢焦点" 10; click 以后再说
   serve good; fresh "$A"; call "in:8"; sleep 1; start_app_due "$A"; wait_log "发现新版本" 10; sleep 1
   check "录音时自动查到新版：先不弹" [ ! -s "$UILOG" ]; check "录音结束后再弹" wait_ui "有新版本 0.5.1.*不抢焦点" 25; click 以后再说; hang_up
+  sleep 0.5; : > "$UILOG"   # 等「以后再说」被取走，不然会被下一次点击覆盖；再清掉这次弹窗的记录，不然 go 会当成新窗口
   go; check "从提醒升级" done_update; click 好; sleep 0.5; : > "$UILOG"; click 菜单; check "升级后再检查：已是最新" wait_ui "已经是最新版本" 10; click 好
   check "升级后菜单恢复" menu_is "检查更新（当前 0.5.1）"; rm -rf "$W/结果"
 }

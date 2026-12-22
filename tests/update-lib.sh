@@ -2,7 +2,7 @@
 # 测试版有独立的 bundle id、配置、日志、自启服务和更新密钥，不碰正式版。更新窗口换成写日志的替身，不弹窗。
 ID=com.wangshuiju.callrecorder.testupd
 PORT=18491
-NAME=小望听听升级测试版.app
+NAME=小望听听测试版.app
 W="$PWD/build/update-test"; SRV="$W/srv"
 HOME_DIR="$HOME/Library/Application Support/$ID"; LOG="$HOME/Library/Logs/$ID.log"; UILOG="$HOME_DIR/update-ui.log"
 AGENT="$HOME/Library/LaunchAgents/$ID.plist"; SVC="gui/$(id -u)/$ID"
@@ -27,8 +27,8 @@ build_base() {   # 正式代码，只把更新窗口换成替身；只编本机�
 make_app() {   # make_app <目录> <版本> <构建号> [公钥文件]
   local a="$1/$NAME" p="$1/$NAME/Contents/Info.plist" k
   rm -rf "$a"; mkdir -p "$1"; ditto "$W/base.app" "$a"
-  mv "$a/Contents/MacOS/小望听听" "$a/Contents/MacOS/小望听听升级测试版"
-  for k in CFBundleName CFBundleDisplayName CFBundleExecutable; do plutil -replace $k -string 小望听听升级测试版 "$p"; done
+  mv "$a/Contents/MacOS/小望听听" "$a/Contents/MacOS/小望听听测试版"
+  for k in CFBundleName CFBundleDisplayName CFBundleExecutable; do plutil -replace $k -string 小望听听测试版 "$p"; done
   plutil -replace CFBundleIdentifier -string "$ID" "$p"
   plutil -replace CFBundleShortVersionString -string "$2" "$p"
   plutil -replace CFBundleVersion -string "$3" "$p"
@@ -64,7 +64,7 @@ resign_zip() {   # 改过更新包之后，用真密钥重签更新包和清单�
 mode() { if [[ -n "${1:-}" ]]; then echo "$1" > "$SRV/mode"; else rm -f "$SRV/mode"; fi; }
 
 pid() { launchctl print "$SVC" 2>/dev/null | awk '$1 == "pid" {print $3; exit}'; }
-all_pids() { ps -axo pid=,command= | awk -v n="$NAME/Contents/MacOS/小望听听升级测试版" 'index($0, n) && !/awk/ {print $1}'; }
+all_pids() { ps -axo pid=,command= | awk -v n="$NAME/Contents/MacOS/小望听听测试版" 'index($0, n) && !/awk/ {print $1}'; }
 installer_pids() {   # Sparkle 的两个进程：Autoupdate（核对和替换，从测试版 App 里运行）、Updater（重新打开，从缓存目录运行）
   ps -axo pid=,command= | awk -v a="/$NAME/Contents/Frameworks/Sparkle.framework/" -v b="Caches/$ID/" '(index($0, a) || index($0, b)) && !/awk/ {print $1}'; }
 kill_installer() {   # 等安装程序出现再强行结束，真的杀到了才算成功

@@ -23,7 +23,7 @@ final class GuideView: NSView {
 
         let head = NSStackView(.vertical, 8, [
             guideLabel("四步，就能用起来", 26, .bold),
-            guideLabel("微信、企业微信、钉钉、腾讯会议通话时自动录音，录完自动转成文字。", 15, .regular, GuideColor.soft),
+            guideLabel("微信、企业微信、钉钉、腾讯会议、Teams 通话时自动录音，录完自动转成文字。", 15, .regular, GuideColor.soft),
         ])
         let list = NSStackView(.vertical, 0, rows)
         let lock = NSImageView(image: NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)!)
@@ -224,7 +224,7 @@ private final class FinishPage: NSView {
     func show(_ s: GuideState) {
         let done = s.missing.isEmpty
         title.stringValue = done ? "都准备好了" : s.missing.contains(.microphone) || s.missing.contains(.systemAudio) ? "还差一点" : "可以先用起来"
-        text.stringValue = done ? "以后微信、企业微信、钉钉、腾讯会议一通话，我就自动录音，录完自动转成文字。"
+        text.stringValue = done ? "以后微信、企业微信、钉钉、腾讯会议、Teams 一通话，我就自动录音，录完自动转成文字。"
             : "还差\(s.missing.map { "「\($0.shortTitle)」" }.joined())。现在补上，或者以后再说都行。"
         fix.isHidden = done
         for (step, b) in zip(GuideStep.allCases, badges) { b.show(step, s[step]) }

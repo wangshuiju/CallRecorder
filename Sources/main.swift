@@ -9,6 +9,9 @@ final class StatusBar: NSObject, NSMenuDelegate {
     private var state = UIState()
     private let statusItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")    // 这两行菜单开着时也会变
     private let problemItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let memoItem = NSMenuItem(title: Naming.memo, action: #selector(toggleMemo), keyEquivalent: "")
+    /// 监听开始后才能用录音笔：此前这个进程可能要交接给正式实例后退出
+    var memoReady = false
     private var refresh: Timer?
     private var transcribingSince: Date?     // 非 nil = 图标和菜单正在显示「正在转写」
     private var spinner: Timer?
@@ -22,6 +25,8 @@ final class StatusBar: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         item.menu = menu
+        memoItem.target = self
+        controller.onMemoFailure = { [weak self] why in self?.memoFailed(why) }
         Transcriber.onWorkerChange = { [weak self] in self?.render() }
         render()
     }
@@ -36,7 +41,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
 
     /// 录音时一律让给红色图标；蓝色从看得见时起算，转写结束后补足最短显示时间
     private func updateTranscribing() {
-        if state.recordingApp != nil {
+        if state.isRecording {
             transcribingSince = nil
         } else if Transcriber.isRunning {
             if transcribingSince == nil { transcribingSince = Date() }
@@ -66,8 +71,10 @@ final class StatusBar: NSObject, NSMenuDelegate {
         updateLive()
         guard let b = item.button else { return }
         let (kind, tip): (StatusIcon.Kind, String)
-        if state.recordingApp != nil {
-            (kind, tip) = (.recording, "\(AppInfo.name)：正在录音")
+        if state.recordingApp == nil, let p = state.memoProblem {   // 录音笔录不到声音时不显示红色，免得以为在录
+            (kind, tip) = (.warning, "\(AppInfo.name)：\(p)")
+        } else if state.isRecording {
+            (kind, tip) = (.recording, "\(AppInfo.name)：\(statusLine)")
         } else if transcribingSince != nil {
             (kind, tip) = (.transcribing(spinStep), "\(AppInfo.name)：正在转写")
         } else if let w = state.warning {
@@ -97,6 +104,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         menu.addItem(problemItem)
         updateLive()
         menu.addItem(.separator())
+        menu.addItem(memoItem)
         add("查看转换结果文件夹", #selector(openRoot))
         menu.addItem(.separator())
         add("产品介绍", #selector(openProductPage))
@@ -108,13 +116,16 @@ final class StatusBar: NSObject, NSMenuDelegate {
         add("退出", #selector(quit))
     }
 
-    private var statusLine: String { state.recordingApp != nil ? "正在录音" : transcribingSince != nil ? "正在转写" : "监听中" }
+    private var statusLine: String {
+        if state.memoOn { return "正在录音：" + (state.recordingApp.map { "\($0)通话和" } ?? "") + Naming.memo }
+        return state.recordingApp != nil ? "正在录音" : transcribingSince != nil ? "正在转写" : "监听中"
+    }
 
     /// 最要紧的一个问题，和点它做什么（nil = 不可点）。没有问题就不显示这一行
     private var problem: (String, Selector?)? {
         let missing = Permissions.missing
         if !missing.isEmpty { return ("⚠️ 缺少\(missing.map { "「\($0)」" }.joined(separator: "和"))权限，请点击设置", #selector(fixPermissions)) }
-        if let w = state.warning { return ("⚠️ " + w, nil) }
+        if let w = state.memoProblem ?? state.warning { return ("⚠️ " + w, nil) }
         switch Transcriber.model {
         case .missing: return ("⚠️ 语音转成逐字稿需要使用阿里的开源本地模型，请点击下载", #selector(openGuideAtModel))
         case .installing(.downloading(let n)): return ("正在下载语音转文字模型 \(n * 100 / Model.totalSize)%", nil)
@@ -129,6 +140,8 @@ final class StatusBar: NSObject, NSMenuDelegate {
     private func updateLive() {
         statusItem.title = statusLine
         statusItem.isEnabled = false
+        memoItem.title = state.memoOn ? "结束\(Naming.memo)" : Naming.memo
+        memoItem.isEnabled = memoReady
         let p = problem
         problemItem.isHidden = p == nil
         problemItem.title = p?.0 ?? ""
@@ -180,6 +193,24 @@ final class StatusBar: NSObject, NSMenuDelegate {
         Queue.retryFailed()
         Transcriber.kick()
     }
+
+    /// 点「录音笔」开始，点「结束录音笔」结束
+    @objc private func toggleMemo() {
+        if state.memoOn { return controller.stopMemo() }
+        switch Permissions.microphone {
+        case .granted: controller.startMemo()
+        case .denied: memoNeedsPermission()
+        case .unknown: Permissions.requestMicrophone { [self] in
+            if Permissions.microphone == .granted { controller.startMemo() } else { memoNeedsPermission() }
+        }
+        }
+    }
+    private func memoNeedsPermission() {
+        Log.info("录音笔没有开始：没有麦克风权限")
+        Dialog.show("录音笔没有开始", "\(AppInfo.name)没有麦克风权限，录不到声音。请在「系统设置 › 隐私与安全性 › 麦克风」里打开「\(AppInfo.name)」，再点一次「录音笔」。",
+                    buttons: ["打开系统设置", "好"]) { if $0 == 0 { Permissions.openSettings(Permissions.micPane) } }
+    }
+    private func memoFailed(_ why: String) { Dialog.show("录音笔没有录音", why) }
 
     @objc private func openProductPage() { open(config.productPageURL) }
     @objc private func recommend() { Share.recommend(productPage: config.productPageURL) }
@@ -253,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? Config.read().save()   // 补齐字段、去掉旧字段。接手旧队列之后才写，中途退出也能重来
         if !headless { Notifier.listen() }
         controller.start()
+        bar?.memoReady = true
         Transcriber.start()
         if installable {
             AutoStart.announceReady()

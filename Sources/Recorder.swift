@@ -5,6 +5,8 @@ import Foundation
 enum RecorderError: Error, CustomStringConvertible {
     case coreAudio(String, OSStatus)
     case noAudio   // 分段里一帧音频都没有
+    /// 音频设备的问题（不是文件的问题）
+    var isAudio: Bool { if case .coreAudio = self { return true } else { return false } }
     var description: String {
         switch self {
         case let .coreAudio(what, st): return "\(what) 失败 (OSStatus \(st))"
@@ -17,7 +19,7 @@ enum RecorderError: Error, CustomStringConvertible {
     if st != noErr { throw RecorderError.coreAudio(what, st) }
 }
 
-/// 一次通话的录音：麦克风（本人）和目标软件的输出（对方）。
+/// 一次通话的录音：麦克风（本人）和目标软件的输出（对方）。micOnly = 录音笔：只录麦克风，不建 Tap，对方那一路是静音。
 /// 在这里两路一直分开放在左、右声道，方便分别统计峰值；写盘前由 VoiceMixer 合成双方都有的声音。
 /// 原理：用 Core Audio Process Tap 抓目标进程的输出，
 /// 再与麦克风组成一个私有聚合设备，在同一个 IOProc 里拿到同一时钟下的两路数据。
@@ -39,6 +41,7 @@ final class Recorder {
     private let segmentSeconds: Double
     private let bitrate: Int
     private var processObjects: [AudioObjectID]
+    private let micOnly: Bool
 
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var tapUUID = UUID()
@@ -62,18 +65,21 @@ final class Recorder {
     private var frames: Int64 = 0                          // 已写入文件的帧数（48k）
     /// 已写入的帧数，给卡死检测用（IO 线程写、控制线程读，只用来比较有没有前进）
     var framesWritten: Int64 { frames }
+    /// 麦克风到现在的最大音量，0 = 设备在跑，但一点声音都没有（同上，只用来判断）
+    var micPeakSoFar: Float { micPeak }
     /// 自测用（模拟设备卡死）：环境变量 CALLREC_TEST_STALL=1 时聚合设备不出数据，直到被重建；
-    /// =forever 时重建也不恢复（复现「整通没有音频」）
+    /// =forever 时重建也不恢复（复现「整通没有音频」）；=late 时先正常，换过一次麦克风后一直没有数据
     private static let testStallMode = ProcessInfo.processInfo.environment["CALLREC_TEST_STALL"]
     private var testStall = Recorder.testStallMode == "1" || Recorder.testStallMode == "forever"
     private var micPeak: Float = 0
     private var remotePeak: Float = 0
 
-    init(segmentDir: URL, segmentSeconds: Double, bitrate: Int, processObjects: [AudioObjectID]) {
+    init(segmentDir: URL, segmentSeconds: Double, bitrate: Int, processObjects: [AudioObjectID], micOnly: Bool = false) {
         self.segmentDir = segmentDir
         self.segmentSeconds = segmentSeconds
         self.bitrate = bitrate
         self.processObjects = processObjects
+        self.micOnly = micOnly
         scratch = .allocate(capacity: scratchCapacity * 2)
         resampledCapacity = scratchCapacity * 6 + 64   // 最低 8kHz -> 48kHz
         resampled = .allocate(capacity: resampledCapacity * 2)
@@ -111,7 +117,7 @@ final class Recorder {
     }
 
     func start() throws {
-        try createTap()
+        if !micOnly { try createTap() }
         try buildAggregate(mic: Recorder.pickMic(for: processObjects))
         let w = try SegmentWriter(dir: segmentDir, segmentSeconds: segmentSeconds, bitrate: bitrate)
         w.start()
@@ -138,13 +144,14 @@ final class Recorder {
         guard dev != micDevice, dev != kAudioObjectUnknown else { return }
         Log.info("麦克风切换：\(micDeviceName) -> \(CA.deviceName(dev))")
         deviceChanges += 1
+        if Recorder.testStallMode == "late" { testStall = true }
         rebuild(preferring: dev)
     }
 
     /// 聚合设备不出数据（卡死）时：用同一个麦克风重建，继续写同一个文件。
     func restartIO() {
         Log.error("录音设备没有数据，重建聚合设备：\(micDeviceName)")
-        if Recorder.testStallMode != "forever" { testStall = false }
+        if Recorder.testStallMode == "1" { testStall = false }
         rebuild(preferring: micDevice)
     }
 
@@ -194,17 +201,19 @@ final class Recorder {
         guard let micUID = CA.string(mic, kAudioDevicePropertyDeviceUID) else {
             throw RecorderError.coreAudio("读取麦克风 UID", -1)
         }
-        let desc: [String: Any] = [
+        var desc: [String: Any] = [
             kAudioAggregateDeviceNameKey: "CallRecorder",
             kAudioAggregateDeviceUIDKey: "CallRecorder-" + UUID().uuidString,
             kAudioAggregateDeviceMainSubDeviceKey: micUID,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: true,
             kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: micUID]],
-            kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: tapUUID.uuidString,
-                                               kAudioSubTapDriftCompensationKey: true]],
         ]
+        if !micOnly {
+            desc[kAudioAggregateDeviceTapAutoStartKey] = true
+            desc[kAudioAggregateDeviceTapListKey] = [[kAudioSubTapUIDKey: tapUUID.uuidString,
+                                                      kAudioSubTapDriftCompensationKey: true]]
+        }
         try check(AudioHardwareCreateAggregateDevice(desc as CFDictionary, &aggID), "创建聚合设备")
         micDevice = mic
         micDeviceName = CA.deviceName(mic)

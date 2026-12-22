@@ -39,8 +39,16 @@ enum CA {
         return s.takeRetainedValue() as String
     }
 
+    /// 自测用：环境变量 CALLREC_TEST_INPUT 指向一个文本文件，里面写输入设备名，拿它当系统默认输入。
+    /// 不用改系统设置就能测换麦克风，也不会占用用户正在用的蓝牙耳机。写「无」= 电脑上没有麦克风
+    private static let testInput = ProcessInfo.processInfo.environment["CALLREC_TEST_INPUT"]
+
     static var defaultInputDevice: AudioObjectID {
-        CA.get(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, default: AudioObjectID(0))
+        if let testInput, let name = try? String(contentsOfFile: testInput, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) {
+            return array(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDevices, of: AudioObjectID.self)
+                .first { deviceName($0) == name && inputChannelCount($0) > 0 } ?? AudioObjectID(kAudioObjectUnknown)
+        }
+        return CA.get(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice, default: AudioObjectID(0))
     }
 
     static func deviceName(_ dev: AudioObjectID) -> String {

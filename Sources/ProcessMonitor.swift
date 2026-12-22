@@ -5,7 +5,7 @@ import Foundation
 struct TargetApp: Codable, Equatable {
     var name: String          // 中文名，用于文件名，如「腾讯会议」
     var bundleID: String      // 主 Bundle ID
-    var appPath: String       // .app 路径；该路径下所有子进程都算这个软件
+    var appPath: String       // 默认的 .app 路径；其中所有子进程都算这个软件。装在别处时按 .app 的名字认
 }
 
 /// 某个软件当前的音频状态（多个进程合并）。
@@ -61,7 +61,9 @@ final class ProcessMonitor {
     static func match(_ targets: [TargetApp], bundleID: String?, path: String?) -> TargetApp? {
         if let b = bundleID, let t = targets.first(where: { b == $0.bundleID || b.hasPrefix($0.bundleID + ".") }) { return t }
         guard let path else { return nil }
-        return targets.first { path.hasPrefix($0.appPath + "/") }
+        if let t = targets.first(where: { path.hasPrefix($0.appPath + "/") }) { return t }
+        // 装在别处（如 /Applications/Microsoft Teams-2.localized/）：按 .app 的名字认
+        return targets.first { path.contains("/" + ($0.appPath as NSString).lastPathComponent + "/") }
     }
 
     /// 进程列表变化或某进程状态变化时调用：重新登记监听并汇总状态。

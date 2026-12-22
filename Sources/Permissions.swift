@@ -16,6 +16,7 @@ enum Permissions {
     // MARK: 查询
 
     static var microphone: State {
+        if ProcessInfo.processInfo.environment["CALLREC_TEST_MIC"] == "denied" { return .denied }   // 自测用：当作用户拒绝了麦克风
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return .granted
         case .notDetermined: return .unknown

@@ -25,7 +25,7 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     private init(_ config: Config, _ recording: Bool, _ save: @escaping (Config) -> String?) {
         self.config = config
         self.save = save
-        // 自带的三个软件，加上用户自己在配置文件里加过的
+        // 自带的软件，加上用户自己在配置文件里加过的
         let builtIn = Config().apps
         apps = builtIn.map { b in config.apps.first { $0.name == b.name } ?? b } + config.apps.filter { a in !builtIn.contains { $0.name == a.name } }
         appBoxes = apps.map { a in

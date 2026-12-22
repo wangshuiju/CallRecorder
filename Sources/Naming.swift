@@ -13,6 +13,8 @@ enum Naming {
 
     /// 结果文件夹里放录音中分段的隐藏子目录（seg_00001.aac …），录完合并后删除
     static let segmentsDir = ".录音中"
+    /// 录音笔（用户在菜单里主动开的录音）在文件夹、文件、逐字稿、通知里的名字
+    static let memo = "录音笔"
     static func day(_ d: Date) -> String { dayF.string(from: d) }
 
     /// 一次通话的结果文件夹：<根>/2026-12-17/14-00-05_腾讯会议/（24 小时制，同一秒重名时加 _2）

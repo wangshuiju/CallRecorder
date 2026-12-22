@@ -169,7 +169,7 @@ enum Transcriber {
             job.notify = false
             Queue.save(job, to: url)
             let audio = URL(fileURLWithPath: job.audio)
-            let call = "\(Naming.spoken(Naming.start(of: job))) 的\(job.app)通话"
+            let call = "\(Naming.spoken(Naming.start(of: job))) 的\(job.app)\(job.app == Naming.memo ? "录音" : "通话")"
             Notifier.post(job.status == "done" ? "\(call)，逐字稿已经转好，请查看。" : "\(call)，没有转成文字：\(job.lastError ?? "原因不明")。录音已经保存，可以在菜单里重试。",
                           folder: audio.deletingLastPathComponent())
         }

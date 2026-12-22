@@ -23,19 +23,22 @@ struct Config: Codable, Equatable {
     var appsVersion = Config.currentAppsVersion
 
     static let wecom = TargetApp(name: "企业微信", bundleID: "com.tencent.WeWorkMac", appPath: "/Applications/企业微信.app")
+    static let teams = TargetApp(name: "Teams", bundleID: "com.microsoft.teams2", appPath: "/Applications/Microsoft Teams.app")
     static let defaultApps = [
         TargetApp(name: "微信", bundleID: "com.tencent.xinWeChat", appPath: "/Applications/WeChat.app"),
         TargetApp(name: "钉钉", bundleID: "com.alibaba.DingTalkMac", appPath: "/Applications/DingTalk.app"),
         TargetApp(name: "腾讯会议", bundleID: "com.tencent.meeting", appPath: "/Applications/TencentMeeting.app"),
         wecom,
+        teams,
     ]
-    /// 1 = 0.5.1 及更早（微信、钉钉、腾讯会议）；2 = 加了企业微信
-    static let currentAppsVersion = 2
+    /// 1 = 0.5.1 及更早（微信、钉钉、腾讯会议）；2 = 加了企业微信；3 = 加了 Teams
+    static let currentAppsVersion = 3
 
     /// 把旧版本写的软件清单补到当前版本。原有项目（含用户改过的）原样保留。
     static func migrate(apps: [TargetApp], from version: Int) -> [TargetApp] {
         var apps = apps
         if version < 2, !apps.contains(where: { $0.name == wecom.name }) { apps.append(wecom) }
+        if version < 3, !apps.contains(where: { $0.name == teams.name }) { apps.append(teams) }
         return apps
     }
 

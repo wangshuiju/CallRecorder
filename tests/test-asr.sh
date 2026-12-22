@@ -26,7 +26,7 @@ add() {   # add <实例> <时间> <m4a> [已失败次数] [录音信息 meta 的
   local d; d=$(dir "$1" "$2"); mkdir -p "$d"; [[ -n "$3" ]] && cp "$3" "$d/$2.m4a"
   echo "{\"audio\":\"$d/$2.m4a\",\"app\":\"微信\",\"recordedAt\":\"2026-01-02T0${2:1:1}:00:00Z\",\"status\":\"pending\",\"attempts\":${4:-0},\"outputs\":[]${5:+,\"meta\":$5}}" > "$T/$1/transcribe/jobs/$2.json"
 }
-# 0.5.3 起录音信息记在任务里。字段和 0.5.2 及更早录音旁边的 .json 一样
+# 0.6.0 起录音信息记在任务里。字段和 0.5.2 及更早录音旁边的 .json 一样
 meta() {   # meta <软件> <开始> <结束>
   echo "{\"audioFile\":\"\",\"app\":\"$1\",\"bundleID\":\"\",\"start\":\"$2\",\"end\":\"$3\",\"durationSeconds\":60,\"activeSeconds\":55,\"sampleRate\":48000,\"channels\":2,\"mixed\":true,\"micDevice\":\"\",\"micDeviceChanges\":0,\"micPeakDb\":\"\",\"remotePeakDb\":\"\",\"stopReason\":\"\",\"transcriptDir\":\"\"}"
 }
@@ -39,7 +39,7 @@ amounts() { grep -oE '[0-9]+件' "$1"; }
 
 home a; home b; home c; home d
 resume() {
-  # 录音信息在任务里（0.5.3 起）。开始、结束按本机时区显示：01:00:05Z → 本机时间
+  # 录音信息在任务里（0.6.0 起）。开始、结束按本机时区显示：01:00:05Z → 本机时间
   add a 01-00-00 "$T/v.m4a" 0 "$(meta 企业微信 2026-01-02T01:00:05Z 2026-01-02T01:01:10Z)"
   run a
   local full; full="$(dir a 01-00-00)/01-00-00_逐字稿.txt"
