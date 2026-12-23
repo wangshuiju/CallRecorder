@@ -3,7 +3,7 @@
 #   CallRecorder.dmg 和 .sha256     安装包，给新用户。Apple Silicon + Intel 通用
 #   update/CallRecorder-<版本>.zip  更新包，给老用户在线升级，已签名
 #   update/appcast.xml              更新清单，已签名
-# dmg 文件名固定不带版本号，官网下载按钮可以永久直链：
+# dmg 文件名固定不带版本号，README 可以永久直链（官网从自己的服务器下载）：
 #   https://github.com/wangshuiju/CallRecorder/releases/latest/download/CallRecorder.dmg
 # 用法：scripts/package.sh [.env 路径]。不写就用主项目目录的 .env（里面是签名私钥，见 docs/开发说明.md「发布」）。
 # 更新内容写在 docs/更新内容/<版本>.txt，会显示在用户的更新窗口里。
