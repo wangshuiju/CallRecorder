@@ -123,7 +123,7 @@ func flowTest() {
     click("请求权限")
     expect("麦克风打勾") { g.state[.microphone] == .passed && g.state.current == .microphone }
     expect("自动走到系统音频录制") { g.state.current == .systemAudio }
-    click("先跳过")
+    click("暂时跳过")
     expect("跳过后到通知") { g.state.current == .notification }
     click("请求权限")
     RunLoop.main.run(until: Date() + 0.8)
@@ -137,12 +137,12 @@ func flowTest() {
     expect("检查文件", within: 10) { g.state[.model] == .verifying }
     expect("配置") { g.state[.model] == .configuring }
     expect("装好后到最后一页，还差系统音频录制") { g.state.current == nil && g.state.missing == [.systemAudio] }
-    click("补上没做完的")
+    click("继续设置")
     expect("回到系统音频录制") { g.state.current == .systemAudio }
     click("请求权限")
     RunLoop.main.run(until: Date() + 0.8)
     click("请求权限")
-    expect("四步都齐，显示都准备好了") { g.state.current == nil && g.state.missing.isEmpty }
+    expect("四步都齐，显示设置完成") { g.state.current == nil && g.state.missing.isEmpty }
     g.window.layoutIfNeeded()
     snapshot(g.window.contentView!, URL(fileURLWithPath: "build/流程_完成.png"))
     print("流程自测通过")

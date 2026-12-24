@@ -9,10 +9,10 @@ extension GuideStep {
 
     var why: String {
         switch self {
-        case .microphone: return "用来录下你说的话。没有它，录音里就只有对方的声音。"
-        case .systemAudio: return "用来录下电脑里对方的声音。我们只录声音，不录屏幕画面。"
-        case .notification: return "逐字稿转好后告诉你一声，不发广告。"
-        case .model: return "阿里开源的免费模型，约 240 MB，用来在本机把语音转成文字。"
+        case .microphone: return "请打开麦克风，以录制你自己的说话声音。"
+        case .systemAudio: return "请打开系统音频，才能录到别人说话的声音。"
+        case .notification: return "逐字稿转好或出了问题时，通过弹窗通知告知你。"
+        case .model: return "将使用阿里开源的本地免费模型，约 240 MB。"
         }
     }
 
@@ -28,11 +28,11 @@ extension GuideStep {
 
     func badge(_ s: GuideStatus) -> String {
         switch s {
-        case .checking: return "正在检测"
+        case .checking: return "正在检查"
         case .passed: return self == .model ? "已装好" : "已打开"
-        case .off, .denied: return self == .model ? "还没下载" : "还没打开"
+        case .off, .denied: return self == .model ? "未下载" : "未打开"
         case .downloading, .verifying, .configuring: return "正在安装"
-        case .failed: return "没下载成功"
+        case .failed: return "下载失败"
         }
     }
 
@@ -41,17 +41,17 @@ extension GuideStep {
         switch s {
         case .denied:
             let open = self == .notification ? "打开「允许通知」" : "打开「\(AppInfo.name)」"
-            let what = self == .notification ? "系统没有收到「允许」。\n" : "系统不会再弹窗询问了。\n"
-            return what + "点「打开系统设置」，在 \(settingsPath) \(open)。\n回到这里会自动再查一次。"
+            let what = self == .notification ? "系统尚未允许通知。\n" : "系统不再弹出询问窗口，请手动打开。\n"
+            return what + "请点击「打开系统设置」，在 \(settingsPath) \(open)。\n返回本窗口后将自动检查。"
         case .off:
             switch self {
             case .model: return nil
             case .notification:
-                return (checkedInVain ? "还没通过。" : "") + "询问在屏幕右上角：鼠标移上去，点「选项」，再选「允许」。\n只点弹窗本身不算。"
+                return (checkedInVain ? "通知权限尚未打开。" : "") + "请将鼠标移到屏幕右上角的通知上，点击「选项」，再选择「允许」。\n直接点击通知不会打开权限。"
             default:
-                return checkedInVain ? "还没通过。先点「请求权限」，再在弹出的窗口里点「允许」。" : "点「请求权限」后，系统会弹窗询问，请点「允许」。"
+                return checkedInVain ? "权限尚未打开。请先点击「请求权限」，再在系统弹窗中选择「允许」。" : "请点击「请求权限」，并在系统弹窗中选择「允许」。"
             }
-        case .failed(let why): return "原因：\(why)。点「重试」再来一次。"
+        case .failed(let why): return "下载失败：\(why)。请点击「重试」重新下载。"
         default: return nil
         }
     }
@@ -62,27 +62,27 @@ enum DolphinPose: String, CaseIterable { case wave, listen, bell, carry, cheer, 
 extension GuideState {
     /// 海豚的姿态和它说的话
     var dolphin: (pose: DolphinPose, says: String) {
-        if isChecking, !started { return (.wave, "你好，我是小望。\n我先看看哪些已经准备好了。") }
+        if isChecking, !started { return (.wave, "你好，我是小望。\n正在检查当前设置。") }
         guard let s = current else {
-            return missing.isEmpty ? (.cheer, "太好了！\n以后通话，我来记。") : missing.contains(.microphone) || missing.contains(.systemAudio)
-                ? (.puzzled, "开关没开全，\n有的声音我听不见。") : (.wave, "先这样也能用。\n差的几步，随时回来补。")
+            return missing.isEmpty ? (.cheer, "设置已完成，\n现在可以开始使用。") : missing.contains(.microphone) || missing.contains(.systemAudio)
+                ? (.puzzled, "部分权限未打开，\n录音可能不完整。") : (.wave, "现在可以使用，\n其余设置可稍后完成。")
         }
-        if case .failed = self[s] { return (.puzzled, "咦，没搬成。\n再试一次就好。") }
-        if self[s] == .denied || checkedInVain == s { return (.puzzled, "咦，这个开关还关着。\n照右边写的做就行。") }
+        if case .failed = self[s] { return (.puzzled, "模型下载失败，\n请重试。") }
+        if self[s] == .denied || checkedInVain == s { return (.puzzled, "权限尚未打开，\n请按右侧说明操作。") }
         if !started, s != .model {
             let n = GuideStep.switches.filter { self[$0] != .passed }.count
-            return (.wave, n == 1 ? "你好，我是小望。\n还差一个开关，帮我打开它。" : "你好，我是小望。\n花一分钟，帮我打开\(n == 2 ? "两" : "三")个开关。")
+            return (.wave, n == 1 ? "你好，我是小望。\n请打开一项权限。" : "你好，我是小望。\n请打开\(n == 2 ? "两" : "三")项权限。")
         }
-        if self[s] == .passed { return (.cheer, s == .model ? "装好了！" : "这个开好了！\n我们接着来。") }
+        if self[s] == .passed { return (.cheer, s == .model ? "模型安装完成。" : "已打开，\n请继续下一步。") }
         switch s {
-        case .microphone: return (.listen, "先让我听见\n你说的话。")
-        case .systemAudio: return (.listen, "再让我听见\n对方说的话。")
-        case .notification: return (.bell, "逐字稿转好了，\n我来喊你一声。")
+        case .microphone: return (.listen, "请打开\n麦克风权限。")
+        case .systemAudio: return (.listen, "请打开\n系统音频权限。")
+        case .notification: return (.bell, "请打开\n通知权限。")
         case .model:
             switch self[s] {
-            case .downloading: return (.carry, "我正在搬，\n你可以先去忙。")
-            case .verifying, .configuring: return (.carry, "搬到了！\n我再检查一下。")
-            default: return (.carry, "最后一步！\n我把转文字的本领搬过来。")
+            case .downloading: return (.carry, "模型正在下载，\n请稍候。")
+            case .verifying, .configuring: return (.carry, "下载完成，\n正在检查和配置。")
+            default: return (.carry, "最后一步，\n请下载模型。")
             }
         }
     }

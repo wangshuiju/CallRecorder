@@ -71,7 +71,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         updateLive()
         guard let b = item.button else { return }
         let (kind, tip): (StatusIcon.Kind, String)
-        if state.recordingApp == nil, let p = state.memoProblem {   // 录音笔录不到声音时不显示红色，免得以为在录
+        if state.recordingApps.isEmpty, let p = state.memoProblem {   // 录音笔录不到声音时不显示红色，免得以为在录
             (kind, tip) = (.warning, "\(AppInfo.name)：\(p)")
         } else if state.isRecording {
             (kind, tip) = (.recording, "\(AppInfo.name)：\(statusLine)")
@@ -117,8 +117,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
     }
 
     private var statusLine: String {
-        if state.memoOn { return "正在录音：" + (state.recordingApp.map { "\($0)通话和" } ?? "") + Naming.memo }
-        return state.recordingApp != nil ? "正在录音" : transcribingSince != nil ? "正在转写" : "监听中"
+        state.isRecording ? state.recordingLine : transcribingSince != nil ? "正在转写" : "监听中"
     }
 
     /// 最要紧的一个问题，和点它做什么（nil = 不可点）。没有问题就不显示这一行
@@ -170,7 +169,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
     }
 
     @objc private func showConfig() {
-        SettingsWindow.show(config, recording: state.recordingApp != nil) { [self] edited in
+        SettingsWindow.show(config, recording: !state.recordingApps.isEmpty) { [self] edited in
             let problem = apply(edited)
             if problem == nil {
                 let c = edited

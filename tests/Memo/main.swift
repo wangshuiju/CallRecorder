@@ -29,7 +29,7 @@ Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { _ in
     controller.startMemo(); controller.startMemo()   // 连点两下也只开一份
     wait(4)
     check(controller.isRecording, "录音笔录音中算「正在录音」：在线更新会等它结束")
-    check(ui.memoOn && ui.recordingApp == nil, "界面状态：录音笔开着，没有通话")
+    check(ui.memoOn && ui.recordingApps.isEmpty, "界面状态：录音笔开着，没有通话")
     let root = config.rootURL
     let other = root.deletingLastPathComponent().appendingPathComponent("新位置")
     config.outputRoot = other.path

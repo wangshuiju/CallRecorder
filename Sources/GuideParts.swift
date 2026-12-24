@@ -172,10 +172,10 @@ final class GuideProgress: NSStackView {
             phase = 0
             let f = total > 0 ? Double(got) / Double(total) : 0
             bar.fraction = f
-            amount.stringValue = "\(Int(f * 100))%　已下 \(got / 1_000_000) MB，共 \(Int((Double(total) / 1e6).rounded())) MB"
-        case .verifying: phase = 1; bar.fraction = 1; amount.stringValue = "下载完了，正在核对文件有没有缺损"
-        case .configuring: phase = 2; bar.fraction = 1; amount.stringValue = "文件没问题，马上就好"
-        default: phase = 3; bar.fraction = 1; amount.stringValue = "以后录完音会自动转成文字"
+            amount.stringValue = "\(Int(f * 100))%　已下载 \(got / 1_000_000) MB，共 \(Int((Double(total) / 1e6).rounded())) MB"
+        case .verifying: phase = 1; bar.fraction = 1; amount.stringValue = "下载完成，正在检查文件是否完整"
+        case .configuring: phase = 2; bar.fraction = 1; amount.stringValue = "文件检查通过，正在配置"
+        default: phase = 3; bar.fraction = 1; amount.stringValue = "通话结束后将自动转成文字"
         }
         for (i, l) in phases.enumerated() {
             let name = ["下载", "检查文件", "配置", "已装好"][i]
@@ -241,7 +241,7 @@ final class GuideMenuBar: NSView {
         p.lineWidth = 2; p.lineCapStyle = .round; p.lineJoinStyle = .round
         p.stroke()
         let words: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: GuideColor.brand]
-        let s = "就是这个图标，点它看菜单" as NSString
+        let s = "点击此图标，可打开菜单" as NSString
         s.draw(at: NSPoint(x: c.x - s.size(withAttributes: words).width / 2, y: 0), withAttributes: words)
     }
 

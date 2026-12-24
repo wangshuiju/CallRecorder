@@ -4,35 +4,45 @@ import IOKit.pwr_mgt
 
 /// 给菜单栏显示用的状态快照。
 struct UIState {
-    var recordingApp: String?
-    var recordingSince: Date?
+    var recordingApps: [String] = []   // 正在录的通话，按开始先后
     var warning: String?
     var memoOn = false          // 录音笔开着
     var memoProblem: String?    // 录音笔开着，但现在录不到声音
 
-    var isRecording: Bool { recordingApp != nil || memoOn }
+    var isRecording: Bool { !recordingApps.isEmpty || memoOn }
+
+    /// 「正在录音：微信通话、腾讯会议通话和录音笔」。只有一个通话时不写名字
+    var recordingLine: String {
+        if recordingApps.count == 1, !memoOn { return "正在录音" }
+        let names = recordingApps.map { "\($0)通话" } + (memoOn ? [Naming.memo] : [])
+        return "正在录音：" + (names.count > 1 ? names.dropLast().joined(separator: "、") + "和" : "") + names.last!
+    }
 }
 
-/// 通话判定状态机：
+/// 通话判定状态机，每个软件各走各的（各有自己的录音器、结束计时、卡死检测），互不等待：
 /// - 开始：目标软件的任一进程开始使用麦克风（IsRunningInput = 1）。
 /// - 结束：该软件放开麦克风后，冷却窗口内没有再次使用，判定结束。
 /// 全部由 Core Audio 属性回调驱动，只在冷却期挂一个一次性定时器。
 ///
-/// 录音笔（用户点菜单开始和结束，只录麦克风）和通话各用各的录音器，互不等待：
-/// 录音笔开着时来了通话，或者反过来，两份录音同时进行，各自完整，谁先结束都不影响另一个。
+/// 录音笔（用户点菜单开始和结束，只录麦克风）同样单独一份。
+/// 几份录音可以同时进行，各自完整，谁先结束都不影响别的。
+///
+/// 线程：状态都只在 queue 上改。合并文件可能要几秒，放在 saveQueue 上，这段时间照样能开始录别的软件。
 final class Controller {
     private let queue = DispatchQueue(label: "callrecorder.controller")
+    private let saveQueue = DispatchQueue(label: "callrecorder.save", qos: .userInitiated)
+    private var saving = 0                   // 还没合并保存完的录音有几份
+    private let folderLock = NSLock()        // 建、删结果文件夹不同时做：删空的日期文件夹时，别的录音可能正要往里建
     private var config: Config               // 正在用的设置；录音期间不变
-    private var latest: Config               // 最新保存的设置，这通录完才换上
+    private var latest: Config               // 最新保存的设置，通话都录完才换上
     private var monitor: ProcessMonitor!
     private var states: [String: AppAudioState] = [:]
-    private var session: Session?
-    private var cooldown: DispatchWorkItem?
-    private var idleSince: Date?             // 进入冷却的时刻，用来算「有效通话时长」
+    private var calls: [Call] = []           // 正在录的通话，按开始先后。一个软件最多一份
+    private var paused = false               // 电脑要睡眠或程序要退出：不再开始录通话
+    private var warnings: [String: String] = [:]   // 软件名 -> 它最近一次录音的问题
     private var ui = UIState()
     private let sleepGuard = SleepGuard()
     private var defaultInputListener: AudioObjectPropertyListenerBlock?
-    private var stallCheck: DispatchSourceTimer?   // 只在录音中运行：检测录音设备卡死
     private static let stallInterval: Double = 10
     var onUIChange: ((UIState) -> Void)?
     /// 录音笔没能开始，或者一点声音都没录到：参数是给用户看的原因。在主线程调用
@@ -42,7 +52,7 @@ final class Controller {
     private var memo: Session?
     private var memoCheck: DispatchSourceTimer?    // 只在录音笔录音中运行
     private let memoSleepGuard = SleepGuard()
-    private var sleepObserver: NSObjectProtocol?
+    private var sleepObservers: [NSObjectProtocol] = []
 
     private struct Session {
         let app: TargetApp
@@ -51,31 +61,54 @@ final class Controller {
         let recorder: Recorder
     }
 
+    /// 一个软件正在录的通话
+    private final class Call {
+        let session: Session
+        var cooldown: DispatchWorkItem?
+        var idleSince: Date?                   // 进入冷却的时刻，用来算「有效通话时长」
+        var stallCheck: DispatchSourceTimer?   // 检测录音设备卡死
+        init(_ s: Session) { session = s }
+    }
+
     init(config: Config) { self.config = config; latest = config }
 
     func start() {
         queue.async { self.recoverOrphans() }
         monitor = ProcessMonitor(targets: config.apps, queue: queue) { [weak self] s in self?.handle(s) }
         monitor.start()
-        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.followMic(); self?.memoFollowMic() }
+        let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self else { return }
+            calls.forEach(followMic)
+            memoFollowMic()
+        }
         defaultInputListener = block
         var addr = CA.address(kAudioHardwarePropertyDefaultInputDevice)
         AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, block)
-        // 通话在睡眠时由软件放开麦克风来结束；录音笔没有这个信号，睡前自己收尾。系统会等这里做完再睡
-        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
-            guard let self else { return }
-            queue.sync { self.finishMemo(reason: "电脑睡眠") }
-        }
+        // 睡前把所有录音收尾。系统会等这里做完再睡。不等软件自己放开麦克风：结束计时可能没走完就睡着了
+        let center = NSWorkspace.shared.notificationCenter
+        sleepObservers = [
+            center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                queue.sync { self.finishAll(reason: "电脑睡眠") }
+                saveQueue.sync {}
+                // 万一没有收到醒来的通知，也要恢复。这个计时在睡眠时不走
+                queue.asyncAfter(deadline: .now() + 30) { self.resume() }
+            },
+            center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
+                guard let self else { return }
+                queue.async { self.resume() }
+            },
+        ]
         Log.info("开始监听：\(config.apps.map { $0.name }.joined(separator: "、"))；冷却 \(Int(config.cooldownSeconds))s")
     }
 
     // MARK: - 菜单操作
 
-    /// 用户改了设置。正在录音时先记着，这通录完再换上。
+    /// 用户改了设置。正在录通话时先记着，都录完再换上。
     func apply(_ c: Config) {
         queue.async {
             self.latest = c
-            if self.session == nil { self.adoptLatest() } else { Log.info("设置已保存，这通录音结束后生效") }
+            if self.calls.isEmpty { self.adoptLatest() } else { Log.info("设置已保存，正在录的通话结束后生效") }
         }
     }
 
@@ -83,20 +116,32 @@ final class Controller {
         let appsChanged = latest.apps != config.apps
         config = latest
         if appsChanged {
+            warnings = warnings.filter { w in config.apps.contains { $0.name == w.key } }
             Log.info("开始监听：\(config.apps.map { $0.name }.joined(separator: "、"))")
             monitor.retarget(config.apps)
         }
     }
 
     /// 此刻有没有在录音（含挂断后的等待和收尾）。界面状态会晚一点到，更新要替换程序前用这个确认
-    var isRecording: Bool { queue.sync { session != nil || memo != nil } }
+    var isRecording: Bool { queue.sync { !calls.isEmpty || memo != nil || saving > 0 } }
 
-    /// 退出前同步收尾，保证文件完整。
+    /// 退出前同步收尾，保证所有录音的文件完整。
     func shutdown() {
-        queue.sync {
-            if self.session != nil { self.finish(reason: "程序退出") }
-            self.finishMemo(reason: "程序退出")
-        }
+        queue.sync { self.finishAll(reason: "程序退出") }
+        saveQueue.sync {}
+    }
+
+    /// 睡眠、退出前：结束所有录音，并且不再开始新的（这时软件多半还在用麦克风）
+    private func finishAll(reason: String) {
+        paused = true
+        for c in calls { finish(c, reason: reason) }
+        finishMemo(reason: reason)
+    }
+
+    private func resume() {
+        guard paused else { return }
+        paused = false
+        evaluate()
     }
 
     // MARK: - 录音笔
@@ -107,27 +152,40 @@ final class Controller {
     private func beginMemo() {
         guard memo == nil else { return }
         let now = Date()
-        let dir = Naming.sessionDir(root: config.rootURL, start: now, app: Naming.memo)
-        let temp = dir.appendingPathComponent(Naming.segmentsDir)
-        let rec = Recorder(segmentDir: temp, segmentSeconds: config.segmentMinutes * 60, bitrate: config.bitrate, processObjects: [], micOnly: true)
+        let s: Session
         do {
             guard CA.defaultInputDevice != kAudioObjectUnknown else { throw MemoError.noMic }
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try rec.start()
+            s = try open(Self.memoApp, start: now, processObjects: [], micOnly: true)
         } catch {
             Log.error("录音笔启动失败：\(error)")
-            _ = rec.stop()
-            removeFolder(dir)
             failMemo((error as? MemoError)?.message ?? ((error as? RecorderError)?.isAudio == true
                 ? "麦克风打不开。请检查麦克风有没有接好，再点一次「录音笔」。" : "录音文件写不进去。请检查磁盘空间，以及「设置…」里保存录音的文件夹。"))
             return
         }
-        memo = Session(app: Self.memoApp, start: now, dir: dir, recorder: rec)
+        memo = s
         memoSleepGuard.hold(reason: "CallRecorder is recording a voice memo")
-        startMemoCheck(rec)
+        startMemoCheck(s.recorder)
         ui.memoOn = true
-        Log.info("开始录音：\(Naming.memo) -> \(temp.path)")
         publish()
+    }
+
+    /// 建结果文件夹并开始录。没录起来就不留任何东西
+    private func open(_ app: TargetApp, start: Date, processObjects: [AudioObjectID], micOnly: Bool = false) throws -> Session {
+        let dir: URL = try folderLock.withLock {
+            let d = Naming.sessionDir(root: config.rootURL, start: start, app: app.name)
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            return d
+        }
+        let temp = dir.appendingPathComponent(Naming.segmentsDir)
+        let rec = Recorder(segmentDir: temp, segmentSeconds: config.segmentMinutes * 60, bitrate: config.bitrate,
+                           processObjects: processObjects, micOnly: micOnly)
+        do { try rec.start() } catch {
+            _ = rec.stop()
+            removeFolder(dir)
+            throw error
+        }
+        Log.info("开始录音：\(app.name) -> \(temp.path)")
+        return Session(app: app, start: start, dir: dir, recorder: rec)
     }
 
     private enum MemoError: Error {
@@ -185,10 +243,10 @@ final class Controller {
         if r.seconds == 0 {
             removeFolder(m.dir)
             failMemo("麦克风没有送来声音，这次没有录上。请检查麦克风，再点一次「录音笔」。")
+            publish()
         } else {
             save(dir: m.dir, app: m.app, start: m.start, end: end, active: r.seconds, result: r, reason: reason)
         }
-        publish()
     }
 
     private func failMemo(_ why: String) {
@@ -205,87 +263,83 @@ final class Controller {
     }
 
     private func evaluate() {
-        if let s = session {
-            let st = states[s.app.name] ?? AppAudioState()
-            if !st.processObjects.isEmpty { s.recorder.updateProcesses(st.processObjects) }
-            followMic()
-            if st.inputRunning {
-                if cooldown != nil { Log.info("\(s.app.name) 恢复使用麦克风，取消结束计时") }
-                cooldown?.cancel(); cooldown = nil; idleSince = nil
-            } else if cooldown == nil {
-                idleSince = Date()
-                Log.info("\(s.app.name) 放开麦克风，\(Int(config.cooldownSeconds))s 后无恢复则结束")
-                let item = DispatchWorkItem { [weak self] in self?.cooldown = nil; self?.finish(reason: "冷却到期") }
-                cooldown = item
-                queue.asyncAfter(deadline: .now() + config.cooldownSeconds, execute: item)
+        for app in config.apps {
+            let st = states[app.name] ?? AppAudioState()
+            if let c = calls.first(where: { $0.session.app.name == app.name }) {
+                update(c, st)
+            } else if st.inputRunning, !paused {
+                begin(app, st)
             }
-            return
         }
-        if let app = config.apps.first(where: { states[$0.name]?.inputRunning == true }) {
-            begin(app)
+    }
+
+    private func update(_ c: Call, _ st: AppAudioState) {
+        let name = c.session.app.name
+        if !st.processObjects.isEmpty { c.session.recorder.updateProcesses(st.processObjects) }
+        followMic(c)
+        if st.inputRunning {
+            if c.cooldown != nil { Log.info("\(name) 恢复使用麦克风，取消结束计时") }
+            c.cooldown?.cancel(); c.cooldown = nil; c.idleSince = nil
+        } else if c.cooldown == nil {
+            c.idleSince = Date()
+            Log.info("\(name) 放开麦克风，\(Int(config.cooldownSeconds))s 后无恢复则结束")
+            let item = DispatchWorkItem { [weak self, weak c] in
+                guard let self, let c else { return }
+                finish(c, reason: "冷却到期")
+                evaluate()   // 换上新设置后，或者之前没录起来的软件，可能正在通话
+            }
+            c.cooldown = item
+            queue.asyncAfter(deadline: .now() + config.cooldownSeconds, execute: item)
         }
     }
 
     /// 只在软件确实在用某个输入设备时跟随它。
     /// 软件放开麦克风（冷却期）时它的输入设备列表为空，这时保持原麦克风不动：
     /// 否则会退回系统默认输入，把用户正在听歌的蓝牙耳机拉进 HFP 通话模式。
-    private func followMic() {
-        guard let s = session else { return }
-        let objs = states[s.app.name]?.processObjects ?? []
+    private func followMic(_ c: Call) {
+        let objs = states[c.session.app.name]?.processObjects ?? []
         guard !Recorder.appInputs(objs).isEmpty else { return }
         let mic = Recorder.pickMic(for: objs)
-        if mic != s.recorder.micDevice { s.recorder.switchMic(to: mic) }
+        if mic != c.session.recorder.micDevice { c.session.recorder.switchMic(to: mic) }
     }
 
-    private func begin(_ app: TargetApp) {
-        let now = Date()
-        let dir = Naming.sessionDir(root: config.rootURL, start: now, app: app.name)
+    private func begin(_ app: TargetApp, _ st: AppAudioState) {
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let temp = dir.appendingPathComponent(Naming.segmentsDir)
-            let rec = Recorder(segmentDir: temp, segmentSeconds: config.segmentMinutes * 60, bitrate: config.bitrate,
-                               processObjects: states[app.name]?.processObjects ?? [])
-            try rec.start()
-            session = Session(app: app, start: now, dir: dir, recorder: rec)
+            let c = Call(try open(app, start: Date(), processObjects: st.processObjects))
+            calls.append(c)
             sleepGuard.hold(reason: "CallRecorder is recording a call (\(app.bundleID))")
-            startStallCheck(rec)
-            ui.recordingApp = app.name
-            ui.recordingSince = now
-            Log.info("开始录音：\(app.name) -> \(temp.path)")
+            startStallCheck(c)
         } catch {
-            ui.warning = "录音启动失败：\(error)"
-            Log.error("开始录音失败：\(error)")
+            warnings[app.name] = "录音启动失败：\(error)"
+            Log.error("开始录音失败：\(app.name) \(error)")
         }
         publish()
     }
 
     /// 录音设备卡死检测（实测：录音器和别的程序同时启动同一个麦克风时，聚合设备可能长时间不出数据，
     /// 对方程序也跟着卡住；销毁聚合设备后两边都恢复）。每 10 秒看一次帧数有没有前进，没前进就重建聚合设备。
-    private func startStallCheck(_ rec: Recorder) {
+    private func startStallCheck(_ c: Call) {
+        let rec = c.session.recorder
         var last: Int64 = 0   // 开录 10 秒还一帧没有也算卡死
         let t = DispatchSource.makeTimerSource(queue: queue)
         t.schedule(deadline: .now() + Controller.stallInterval, repeating: Controller.stallInterval)
-        t.setEventHandler { [weak self] in
-            guard let self, self.session?.recorder === rec else { return }
+        t.setEventHandler {
             let now = rec.framesWritten
             if now == last { rec.restartIO() }
             last = now
         }
         t.resume()
-        stallCheck = t
+        c.stallCheck = t
     }
 
-    private func finish(reason: String) {
-        stallCheck?.cancel(); stallCheck = nil
-        cooldown?.cancel(); cooldown = nil
-        let activeEnd = idleSince ?? Date()
-        idleSince = nil
-        guard let s = session else { return }
-        session = nil
-        defer { adoptLatest() }
-        sleepGuard.release()
-        ui.recordingApp = nil
-        ui.recordingSince = nil
+    private func finish(_ c: Call, reason: String) {
+        guard let i = calls.firstIndex(where: { $0 === c }) else { return }
+        calls.remove(at: i)
+        c.stallCheck?.cancel()
+        c.cooldown?.cancel()
+        let s = c.session, activeEnd = c.idleSince ?? Date()
+        defer { if calls.isEmpty { adoptLatest() } }
+        if calls.isEmpty { sleepGuard.release() }
         let r = s.recorder.stop()
         let end = Date()
         let seconds = r.seconds
@@ -296,22 +350,30 @@ final class Controller {
         let audioActive = max(0, seconds - tail)
         Log.info("停止录音（\(reason)）：\(s.app.name) 文件时长 \(Int(seconds))s 有效通话 \(Int(active))s 峰值 麦克风=\(Naming.db(r.micPeak)) 对方=\(Naming.db(r.remotePeak)) 丢弃帧=\(r.droppedFrames)")
         if audioActive < config.minDurationSeconds {
-            discard(s.dir, reason: String(format: "实际音频 %.1fs（文件 %.1fs，冷却尾巴 %.1fs，事件时长 %.0fs）", audioActive, seconds, tail, active))
+            discard(s.dir, config, reason: String(format: "实际音频 %.1fs（文件 %.1fs，冷却尾巴 %.1fs，事件时长 %.0fs）", audioActive, seconds, tail, active))
             publish()
             return
         }
         if r.remotePeak == 0 && seconds > 30 {
-            ui.warning = "没有录到对方的声音：请检查「系统音频录制」权限"
+            warnings[s.app.name] = "没有录到对方的声音：请检查「系统音频录制」权限"
         } else {
-            ui.warning = nil
+            warnings[s.app.name] = nil
         }
         save(dir: s.dir, app: s.app, start: s.start, end: end, active: active, result: r, reason: reason)
-        publish()
+    }
+
+    /// 在 saveQueue 上一份接一份地合并保存，存好后刷新界面。用录音时的设置
+    private func save(dir: URL, app: TargetApp, start: Date, end: Date, active: Double?, result r: Recorder.Result?, reason: String) {
+        saving += 1
+        saveQueue.async { [config] in
+            self.merge(config, dir: dir, app: app, start: start, end: end, active: active, result: r, reason: reason)
+            self.queue.async { self.saving -= 1; self.publish() }
+        }
     }
 
     /// 结果文件夹里的分段目录 → 合并成正式 m4a（不重新编码）→ 删除分段 → 入转写队列（录音信息记在任务里）→ 触发回调。
     /// 结果文件夹里只有录音和之后的逐字稿 txt，没有用户看得到的 .json。
-    private func save(dir: URL, app: TargetApp, start: Date, end: Date, active: Double?, result r: Recorder.Result?, reason: String) {
+    private func merge(_ config: Config, dir: URL, app: TargetApp, start: Date, end: Date, active: Double?, result r: Recorder.Result?, reason: String) {
         let temp = dir.appendingPathComponent(Naming.segmentsDir)
         let staging = dir.appendingPathComponent(".合并中.m4a")
         let fm = FileManager.default
@@ -320,7 +382,7 @@ final class Controller {
         do {
             seconds = try Remux.mergeSegments(in: temp, to: staging)
         } catch RecorderError.noAudio {
-            discard(dir, reason: "实际音频 0s（分段里没有任何音频）")
+            discard(dir, config, reason: "实际音频 0s（分段里没有任何音频）")
             return
         } catch {
             Log.error("合并分段失败，保留原始分段目录 \(temp.path)：\(error)")
@@ -328,7 +390,7 @@ final class Controller {
         }
         // 异常退出后恢复的录音没有冷却信息，按合并后的实际时长判断
         if active == nil, app != Self.memoApp, seconds < config.minDurationSeconds {
-            discard(dir, reason: String(format: "恢复出的实际音频 %.1fs", seconds))
+            discard(dir, config, reason: String(format: "恢复出的实际音频 %.1fs", seconds))
             return
         }
         let finalURL = Naming.uniqueURL(dir: dir, base: Naming.fileBase(start: start, app: app.name, seconds: seconds), ext: "m4a")
@@ -349,18 +411,19 @@ final class Controller {
         Log.info("录音已保存：\(finalURL.path)（\(Int(seconds))s）")
         // 还没装模型也入队，装好后接着转。转写在单独的程序里做，录音程序不常驻这些工作
         let job = Queue.enqueue(audio: finalURL, app: app.name, meta: meta, notify: true)
-        runHook(audio: finalURL, job: job)
+        runHook(config.onFinishedCommand, audio: finalURL, job: job)
         DispatchQueue.main.async { Transcriber.kick() }
     }
 
     /// 误触发 / 没有音频：删掉整个结果文件夹（不送转写）
-    private func discard(_ dir: URL, reason: String) {
+    private func discard(_ dir: URL, _ config: Config, reason: String) {
         removeFolder(dir)
         Log.info("\(reason) 不足 \(Int(config.minDurationSeconds))s，视为误触发，已删除 \(dir.lastPathComponent)")
     }
 
     /// 删掉一次录音的结果文件夹；日期文件夹空了也删
     private func removeFolder(_ dir: URL) {
+        folderLock.lock(); defer { folderLock.unlock() }
         let fm = FileManager.default
         try? fm.removeItem(at: dir)
         let day = dir.deletingLastPathComponent()
@@ -389,8 +452,8 @@ final class Controller {
     }
 
     /// 下一阶段接转写的出口：录音完成后执行用户配置的命令。
-    private func runHook(audio: URL, job: URL?) {
-        let cmd = config.onFinishedCommand.trimmingCharacters(in: .whitespaces)
+    private func runHook(_ command: String, audio: URL, job: URL?) {
+        let cmd = command.trimmingCharacters(in: .whitespaces)
         guard !cmd.isEmpty else { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -403,6 +466,8 @@ final class Controller {
     }
 
     private func publish() {
+        ui.recordingApps = calls.map { $0.session.app.name }
+        ui.warning = config.apps.lazy.compactMap { self.warnings[$0.name] }.first
         let snapshot = ui
         DispatchQueue.main.async { self.onUIChange?(snapshot) }
     }

@@ -22,13 +22,13 @@ final class GuideView: NSView {
         finish.onAction = { [weak self] in self?.onAction($0) }
 
         let head = NSStackView(.vertical, 8, [
-            guideLabel("四步，就能用起来", 26, .bold),
-            guideLabel("微信、企业微信、钉钉、腾讯会议、Teams 通话时自动录音，录完自动转成文字。", 15, .regular, GuideColor.soft),
+            guideLabel("初始化设置", 26, .bold),
+            guideLabel("以后打微信电话、开在线会议会自动录音，挂断后转成文字。", 15, .regular, GuideColor.soft),
         ])
         let list = NSStackView(.vertical, 0, rows)
         let lock = NSImageView(image: NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)!)
         lock.contentTintColor = GuideColor.soft
-        let privacy = NSStackView(.horizontal, 6, [lock, guideLabel("录音和逐字稿都存在你自己的电脑里，不上传。", 13, .regular, GuideColor.soft, wraps: false)])
+        let privacy = NSStackView(.horizontal, 6, [lock, guideLabel("录音和逐字稿仅保存在本机，不会上传。", 13, .regular, GuideColor.soft, wraps: false)])
 
         for v in [dolphin, steps, finish, privacy] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
         for v in [head, list] { v.translatesAutoresizingMaskIntoConstraints = false; steps.addSubview(v) }
@@ -102,8 +102,8 @@ private final class StepRow: NSView {
         super.init(frame: .zero)
         primary = GuideButton("", .primary) { onAction(.primary(step)) }
         check = GuideButton("检查是否通过", .secondary) { onAction(.check(step)) }
-        skip = GuideButton("先跳过", .quiet) { onAction(.skip(step)) }
-        background = GuideButton("关掉窗口，后台接着下", .secondary) { onAction(.close) }
+        skip = GuideButton("暂时跳过", .quiet) { onAction(.skip(step)) }
+        background = GuideButton("关闭窗口，在后台下载", .secondary) { onAction(.close) }
         for b in [primary!, check!, background!, skip!] { buttons.addArrangedSubview(b) }
 
         let title = guideLabel(step.title, 18, .semibold, wraps: false)
@@ -199,14 +199,14 @@ private final class FinishPage: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        fix = GuideButton("补上没做完的", .secondary) { [weak self] in self?.onAction(.fixMissing) }
+        fix = GuideButton("继续设置", .secondary) { [weak self] in self?.onAction(.fixMissing) }
         let start = GuideButton("开始使用", .primary) { [weak self] in self?.onAction(.close) }
         let list = NSStackView(.vertical, 14, zip(GuideStep.allCases, badges).map { s, b in
             let name = guideLabel(s.shortTitle, 15, .medium, wraps: false)
             name.widthAnchor.constraint(equalToConstant: 190).isActive = true
             return NSStackView(.horizontal, 12, [name, b])
         })
-        let hint = guideLabel("它没有主窗口，在屏幕右上角的菜单栏里。图标太多时可能被挤掉，退出几个别的菜单栏程序就会出现。", 14, .regular, GuideColor.soft)
+        let hint = guideLabel("本软件没有主窗口，图标位于屏幕右上角的菜单栏。如果看不到图标，可能是菜单栏图标过多，请退出部分菜单栏程序后再查看。", 14, .regular, GuideColor.soft)
         let bar = GuideMenuBar()
         let all = NSStackView(.vertical, 12, [title, text, list, bar, hint, NSStackView(.horizontal, 10, [start, fix])])
         all.setCustomSpacing(26, after: text)
@@ -223,9 +223,9 @@ private final class FinishPage: NSView {
 
     func show(_ s: GuideState) {
         let done = s.missing.isEmpty
-        title.stringValue = done ? "都准备好了" : s.missing.contains(.microphone) || s.missing.contains(.systemAudio) ? "还差一点" : "可以先用起来"
-        text.stringValue = done ? "以后微信、企业微信、钉钉、腾讯会议、Teams 一通话，我就自动录音，录完自动转成文字。"
-            : "还差\(s.missing.map { "「\($0.shortTitle)」" }.joined())。现在补上，或者以后再说都行。"
+        title.stringValue = done ? "设置完成" : s.missing.contains(.microphone) || s.missing.contains(.systemAudio) ? "部分权限未打开" : "可以开始使用"
+        text.stringValue = done ? "通话或会议结束后，将自动生成逐字稿。当面交谈时，可点击菜单中的「录音笔」开始录音。"
+            : "未完成的设置：\(s.missing.map { $0.shortTitle }.joined(separator: "、"))。你可以现在继续，也可以稍后完成。"
         fix.isHidden = done
         for (step, b) in zip(GuideStep.allCases, badges) { b.show(step, s[step]) }
     }
@@ -244,7 +244,7 @@ final class DolphinPanel: NSView {
         picture.imageScaling = .scaleProportionallyUpOrDown
         picture.setAccessibilityLabel("小海豚小望")
         let name = guideLabel(AppInfo.name, 20, .bold, wraps: false)
-        let line = guideLabel("你安心说，我来记", 14, .regular, GuideColor.soft, wraps: false)
+        let line = guideLabel("打完电话，逐字稿就来了", 14, .regular, GuideColor.soft, wraps: false)
         for v in [picture, words, name, line] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
         NSLayoutConstraint.activate([
             words.centerXAnchor.constraint(equalTo: centerXAnchor), words.centerYAnchor.constraint(equalTo: topAnchor, constant: 122),
