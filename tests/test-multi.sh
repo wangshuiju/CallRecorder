@@ -4,6 +4,9 @@
 # 声音：三个模拟软件各放一个频率的音，「麦克风」（虚拟声卡 BlackHole 2ch）里放第四个频率。
 #   录音里只该有自己的和麦克风的，而且从头到尾不断。软件的声音放到另一个虚拟声卡（QUIET_OUTPUT），房间里听不到。
 #   只有「设备」组用几秒真的麦克风。不改系统默认设备。
+#   测试期间把 BlackHole 2ch 的音量固定在 -20 dB，跑完还原，结果不随本机当时的音量变。太小时录音程序会放大
+#   麦克风、对方说话时再收回（VoiceMixer 的正常功能），响度一变就被核对脚本算成「断」；太大时会进限幅器，
+#   串出别的频率，被算成「混进了」。
 # BUILD=<app 路径>：测别的编译结果（例如改动前的，用来重现漏录）。KEEP=1 留着现场。
 # 测试版沿用升级测试的身份和授权（见 tests/test-update.sh 开头的「授权」）；要给终端「辅助功能」权限。
 # 模拟通话在测试版的配置里叫「微信」「腾讯会议」「企业微信」，实际是假程序，正式版不认。用完当场删光。
@@ -25,9 +28,11 @@ if [[ "${1:-}" != --group ]]; then
   pids() { ps -axo pid=,command= | awk -v w="$W/" 'index($0, w) && !/awk/ {print $1}'; }
   cleanup() {
     kill $PLAYERS 2>/dev/null; pids | xargs kill 2>/dev/null; sleep 0.5; pids | xargs kill -9 2>/dev/null
-    defaults delete "$ID" 2>/dev/null; [[ -n "${KEEP:-}" ]] || rm -rf "$W"
+    defaults delete "$ID" 2>/dev/null
+    [[ -n "$VOL" ]] && "$W/volume" "BlackHole 2ch" "$VOL"
+    [[ -n "${KEEP:-}" ]] || rm -rf "$W"
   }
-  PLAYERS=""; trap cleanup EXIT
+  PLAYERS=""; VOL=""; trap cleanup EXIT
   rm -rf "$W"; mkdir -p "$W/FakeCall.app/Contents/MacOS"
   FAKE="$W/FakeCall.app/Contents/MacOS/FakeCall"
   SHARED=(); for F in Sources/*.swift; do [[ "$F" == Sources/main.swift ]] || SHARED+=("$F"); done
@@ -35,16 +40,18 @@ if [[ "${1:-}" != --group ]]; then
   JOBS=()
   xcrun swiftc -O tests/FakeCall/main.swift -o "$FAKE" 2>"$W/err1" & JOBS+=($!)
   xcrun swiftc -O tests/ui.swift -o "$W/ui" 2>"$W/err2" & JOBS+=($!)
+  xcrun swiftc -O tests/volume.swift -o "$W/volume" 2>"$W/err4" & JOBS+=($!)
   if [[ " ${ALL[*]} " == *" 状态机 "* ]]; then
     xcrun swiftc -swift-version 5 -target "$(uname -m)-apple-macos15.0" -framework AppKit -framework CoreAudio -framework AudioToolbox \
       -framework AVFoundation -framework IOKit "${SHARED[@]}" tests/Multi/main.swift -o "$W/statemachine" 2>"$W/err3" & JOBS+=($!)
   fi
-  (python3 tests/multi-tone.py make "$W/mic.wav" $MICHZ 0.9   # BlackHole 的音量可能调得很低，放大一点；对方的放小，两边差不多响
+  (python3 tests/multi-tone.py make "$W/mic.wav" $MICHZ 0.9   # 经过 BlackHole 的 -20 dB 后是正常的说话音量；对方的放小
    for i in 0 1 2; do python3 tests/multi-tone.py make "$W/tone$i.wav" ${HZ[$i]} 0.01; done) & JOBS+=($!)
   (say -o "$W/say0.wav" --data-format=LEI16@48000 "明天上午把苹果送到仓库。"
    say -o "$W/say1.wav" --data-format=LEI16@48000 "下个星期我们去北京出差。"
    say -o "$W/say2.wav" --data-format=LEI16@48000 "办公室的空调需要重新维修。") & JOBS+=($!)
   for J in "${JOBS[@]}"; do wait "$J" || { cat "$W"/err*; exit 1; }; done
+  VOL=$("$W/volume" "BlackHole 2ch") && "$W/volume" "BlackHole 2ch" -20dB || { echo "调不了 BlackHole 2ch 的音量"; exit 1; }
   FAKECALL_OUTPUT="BlackHole 2ch" "$FAKE" "$W/mic.wav" "off:900" >/dev/null 2>&1 & PLAYERS=$!; disown
   BAD=0
   for ((B = 0; B < ${#ALL[@]}; B += 4)); do    # 一批最多 4 组：再多会互相抢 CPU，声音断了分不清是谁的问题
@@ -84,8 +91,9 @@ count() { dirs "$1" | wc -l | tr -d ' '; }
 seconds() { afinfo "$1"/*.m4a 2>/dev/null | awk '/estimated duration/ {print $3}'; }
 fake() { echo "$H/模拟-$G-${APPS[$1]}.app"; }
 CALLS=()
+WARMUP=8    # 模拟软件先放这么久的声音再开麦，录音开始时对方一定已经有声。下面等待的秒数都要加上它
 call() {   # call <第几个软件> <计划> [麦克风] [声音文件]
-  FAKECALL_INPUT="${3:-BlackHole 2ch}" FAKECALL_OUTPUT="$QUIET" "$(fake "$1")/Contents/MacOS/FakeCall" "${4:-$W/tone$1.wav}" "$2" >/dev/null 2>&1 & CALLS+=($!)
+  FAKECALL_WARMUP=$WARMUP FAKECALL_INPUT="${3:-BlackHole 2ch}" FAKECALL_OUTPUT="$QUIET" "$(fake "$1")/Contents/MacOS/FakeCall" "${4:-$W/tone$1.wav}" "$2" >/dev/null 2>&1 & CALLS+=($!)
 }
 hang_up() { wait "${CALLS[@]}"; CALLS=(); until_ok 25 all_saved; }
 all_saved() { [[ $(hits "开始录音：") -eq $(( $(hits "录音已保存") + $(hits "已删除") )) ]]; }
@@ -133,7 +141,7 @@ PY
   for i in 0 1 2; do expect "三个同时开始、同时挂断" $i 10; done
   clear_round
   call 0 "in:16"; call 1 "off:3,in:9"; call 2 "off:5,in:4"
-  sleep 7; status > "$H/菜单"; check "菜单写清正在录哪三个：$(cat "$H/菜单")" grep -qx "正在录音：微信通话、腾讯会议通话和企业微信通话" "$H/菜单"
+  sleep $((WARMUP + 7)); status > "$H/菜单"; check "菜单写清正在录哪三个：$(cat "$H/菜单")" grep -qx "正在录音：微信通话、腾讯会议通话和企业微信通话" "$H/菜单"
   hang_up
   expect "先开始的最后挂断" 0 18; expect "中间开始、中间挂断" 1 11; expect "最后开始、最先挂断" 2 6
   check "丢弃帧都是 0" bash -c "grep '停止录音' '$LOG' | grep -vq '丢弃帧=0' && exit 1 || exit 0"
@@ -159,7 +167,7 @@ PY
   clear_round
   # 误触发（1 秒）只删自己的
   call 0 "in:14"; call 1 "off:4,in:1"
-  check "误触发：只有 1 秒的那个被删掉" until_ok 12 at_least 1 "视为误触发，已删除.*腾讯会议"
+  check "误触发：只有 1 秒的那个被删掉" until_ok $((WARMUP + 12)) at_least 1 "视为误触发，已删除.*腾讯会议"
   hang_up; expect "别的软件误触发时" 0 16; check "误触发的不留文件夹" [ "$(count 腾讯会议)" = 0 ]
   check "每份录音一个转写任务，互不覆盖" bash -c '[ "$(ls "$1"/transcribe/jobs | wc -l | tr -d " ")" = 5 ]' _ "$HOME_DIR"
 }
@@ -186,7 +194,7 @@ PY
 中断() {
   start_app
   call 0 "in:26"; call 1 "off:1,in:24"; call 2 "off:2,in:22"; menu 录音笔
-  sleep 11; quit_app -KILL
+  sleep $((WARMUP + 11)); quit_app -KILL
   check "强行结束程序：四份没录完的都在磁盘上" [ "$(ls -d "$ROOT"/*/*/.录音中 | wc -l | tr -d ' ')" = 4 ]
   # 把录音笔那份接成 100 分钟：合并要花一两秒，用来证明这段时间里照样能开始录
   local m; m=$(ls -d "$ROOT"/*/*_录音笔/.录音中); python3 -c 'import sys; p=sys.argv[1]; b=open(p,"rb").read(); open(p,"wb").write(b*2000)' "$m/seg_00001.aac"

@@ -3,6 +3,7 @@
 // 用法：FakeCall <音频文件> <计划>，计划如 "in:30,off:12,in:25"（秒）。
 // 环境变量：
 //   FAKECALL_OUTPUT=<输出设备名>  声音放到该设备（如 BlackHole 2ch：房间里听不到，Tap 照样录得到）
+//   FAKECALL_WARMUP=<秒>          先放音这么久，再按计划开麦
 //   FAKECALL_INPUT=<输入设备名>   固定用该麦克风（如 MacBook Pro麦克风：不占用正在用的蓝牙耳机）
 // 设备变化（如有人连上蓝牙耳机）时 AVAudioEngine 会自动停掉，这里像真实通话软件一样自动重开。
 import AVFoundation
@@ -102,6 +103,8 @@ func stopMic() {
 }
 
 startSpeaker()
+// 进程刚启动时，放音引擎会被设备变化反复打断、重开（机器忙时实测 4 秒多）。要核对声音的测试等它稳定了再开麦
+RunLoop.main.run(until: Date().addingTimeInterval(env["FAKECALL_WARMUP"].flatMap(Double.init) ?? 0))
 for step in args[2].split(separator: ",") {
     let p = step.split(separator: ":"); let sec = Double(p[1])!
     if p[0] == "in" { startMic(); log("麦克风开 \(sec)s") } else { stopMic(); log("麦克风关 \(sec)s") }

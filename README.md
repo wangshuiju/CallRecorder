@@ -115,6 +115,7 @@
 | 转写时退出、关机 | 下次打开接着转，不重复、不丢 |
 | 转写时又来了电话 | 新通话照常处理，转写自动让出资源 |
 | 有通话没转成 | 发一次系统通知，菜单里出现 ⚠️，点它重试 |
+| 对方全程没有声音 | 「系统音频录制」权限已打开：结束后发一次通知，录音和逐字稿照常生成。权限没有打开：菜单里出现 ⚠️，打开权限后自动消失 |
 
 它只把话转成文字：不区分是谁说的，也不写摘要。固定按中文识别，中文里夹的英文词可以识别；粤语、日语等没有测过。
 
@@ -143,7 +144,7 @@ cd CallRecorder
 
 ### 方式二：下载最新版安装包
 
-下载 [CallRecorder.dmg](https://github.com/wangshuiju/CallRecorder/releases/latest/download/CallRecorder.dmg)（[历史版本](https://github.com/wangshuiju/CallRecorder/releases)）。当前版本 0.6.1，约 21 MB。
+下载 [CallRecorder.dmg](https://github.com/wangshuiju/CallRecorder/releases/latest/download/CallRecorder.dmg)（[历史版本](https://github.com/wangshuiju/CallRecorder/releases)）。当前版本 0.6.2，约 21 MB。
 
 1. 双击打开 dmg，把「小望听听」拖到「Applications（应用程序）」。
 2. 打开「应用程序」文件夹，双击「小望听听」。如果系统拦下它，按本页最上方的红色提示放行。
@@ -250,6 +251,7 @@ cd CallRecorder
 - 0.5.0 在 Intel 芯片和 M 芯片的 Mac 上测过，正常。0.5.2 加了企业微信、改了逐字稿格式（只出一个 TXT），企业微信的语音、视频通话和会议在 Intel 芯片的 Mac 上用真实通话测过，正常；没有在 M 芯片上单独复测。
 - 0.6.0 加了 Teams 和录音笔。Teams 用模拟通话测过，还没有用真实通话测过；录音笔用合成语音测过。都在 Intel 芯片的 Mac 上测，正常。遇到问题请提 [Issue](https://github.com/wangshuiju/CallRecorder/issues)。
 - 0.6.1 支持几个软件同时通话。用真实的腾讯会议和钉钉同时通话测过，也用三个模拟通话测过，都在 Intel 芯片的 Mac 上测，正常；没有在 M 芯片上单独复测。
+- 0.6.2 改了没有录到对方声音时的提示。用模拟通话测过，权限的开和关也是模拟的，在 Intel 芯片的 Mac 上测，正常；没有在 M 芯片上单独复测。
 - Teams 支持新版桌面程序，不支持浏览器里的网页版和已停用的经典版。
 - 蓝牙耳机在 0.5.0 上没有单独复测，0.5.0 没有改录音和合并的代码。
 

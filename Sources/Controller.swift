@@ -39,7 +39,8 @@ final class Controller {
     private var states: [String: AppAudioState] = [:]
     private var calls: [Call] = []           // 正在录的通话，按开始先后。一个软件最多一份
     private var paused = false               // 电脑要睡眠或程序要退出：不再开始录通话
-    private var warnings: [String: String] = [:]   // 软件名 -> 它最近一次录音的问题
+    private var warnings: [String: Warning] = [:]  // 软件名 -> 它最近一次录音的问题
+    private var permissionCheck: DispatchSourceTimer?   // 只在缺权限的感叹号挂着时运行
     private var ui = UIState()
     private let sleepGuard = SleepGuard()
     private var defaultInputListener: AudioObjectPropertyListenerBlock?
@@ -59,6 +60,17 @@ final class Controller {
         let start: Date
         let dir: URL               // 本次通话的结果文件夹 <根>/YYYY-MM-DD/HH-mm-ss_软件/
         let recorder: Recorder
+    }
+
+    private enum Warning: Equatable {
+        case startFailed(String)
+        case noAudioPermission      // 权限打开后自动消失
+        var text: String {
+            switch self {
+            case .startFailed(let why): "录音启动失败：\(why)"
+            case .noAudioPermission: "请打开「系统音频录制」权限，才能录到对方的声音"
+            }
+        }
     }
 
     /// 一个软件正在录的通话
@@ -310,7 +322,7 @@ final class Controller {
             sleepGuard.hold(reason: "CallRecorder is recording a call (\(app.bundleID))")
             startStallCheck(c)
         } catch {
-            warnings[app.name] = "录音启动失败：\(error)"
+            warnings[app.name] = .startFailed("\(error)")
             Log.error("开始录音失败：\(app.name) \(error)")
         }
         publish()
@@ -354,12 +366,43 @@ final class Controller {
             publish()
             return
         }
-        if r.remotePeak == 0 && seconds > 30 {
-            warnings[s.app.name] = "没有录到对方的声音：请检查「系统音频录制」权限"
-        } else {
-            warnings[s.app.name] = nil
-        }
+        warnings[s.app.name] = nil
+        if r.remotePeak == 0 && seconds > 30 { remoteSilent(s.app.name) }
         save(dir: s.dir, app: s.app, start: s.start, end: end, active: active, result: r, reason: reason)
+    }
+
+    /// 对方全程没有声音。权限没打开才挂感叹号；否则多半是对方没说话或没到场，只通知一次
+    private func remoteSilent(_ app: String) {
+        let permission = Permissions.audioCapture
+        let text: String
+        switch permission {
+        case .denied?, .unknown?:
+            warnings[app] = .noAudioPermission
+            return
+        case .granted?: text = "本次\(app)通话没有录到对方的声音。录音和逐字稿照常生成。"
+        case nil: text = "本次\(app)通话没有录到对方的声音。录音和逐字稿照常生成。如果对方当时说过话，请检查「系统音频录制」权限。"
+        }
+        Log.info("通知：\(text)")
+        Notifier.post(text)
+    }
+
+    /// 缺权限的感叹号挂着时，每 5 秒查一次权限，打开了就撤掉。系统没有公开的权限变化通知
+    private func watchPermission() {
+        guard warnings.values.contains(.noAudioPermission) else {
+            permissionCheck?.cancel(); permissionCheck = nil
+            return
+        }
+        guard permissionCheck == nil else { return }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + 5, repeating: 5, leeway: .seconds(1))
+        t.setEventHandler { [weak self] in
+            guard let self, Permissions.audioCapture == .granted else { return }
+            Log.info("系统音频录制权限已打开，撤掉提示")
+            warnings = warnings.filter { $0.value != .noAudioPermission }
+            publish()
+        }
+        t.resume()
+        permissionCheck = t
     }
 
     /// 在 saveQueue 上一份接一份地合并保存，存好后刷新界面。用录音时的设置
@@ -467,7 +510,8 @@ final class Controller {
 
     private func publish() {
         ui.recordingApps = calls.map { $0.session.app.name }
-        ui.warning = config.apps.lazy.compactMap { self.warnings[$0.name] }.first
+        ui.warning = config.apps.lazy.compactMap { self.warnings[$0.name]?.text }.first
+        watchPermission()
         let snapshot = ui
         DispatchQueue.main.async { self.onUIChange?(snapshot) }
     }

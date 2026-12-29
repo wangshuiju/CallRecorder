@@ -5,13 +5,15 @@ import CoreAudio
 /// 录音需要的两项权限：查询、请求、打开对应的系统设置页面。界面在引导窗口（Guide*.swift）。
 /// - 麦克风：系统公开 API（AVCaptureDevice）。
 /// - 系统音频录制：没有公开查询 API。用系统私有的 TCC 接口（TCCAccessPreflight / TCCAccessRequest）查询和请求；
-///   私有接口拿不到时，退回老办法：建一次临时 Tap 触发系统弹窗，录完后靠「没有录到对方的声音」告警兜底。
+///   私有接口拿不到时，退回老办法：建一次临时 Tap 触发系统弹窗，对方全程无声时靠通知提醒用户检查。
 enum Permissions {
     static let micPane = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
     static let audioCapturePane = "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
     private static let promptedFlag = Config.dir.appendingPathComponent(".permissions-prompted")
 
     enum State { case granted, denied, unknown }
+
+    private static let testAudioCapture = ProcessInfo.processInfo.environment["CALLREC_TEST_AUDIO_CAPTURE"]
 
     // MARK: 查询
 
@@ -26,6 +28,10 @@ enum Permissions {
 
     /// nil = 系统私有接口不可用，无法查询
     static var audioCapture: State? {
+        // 自测用：环境变量 CALLREC_TEST_AUDIO_CAPTURE 指向一个文本文件，内容 granted / denied / unavailable 代替真实状态
+        if let f = testAudioCapture, let s = try? String(contentsOfFile: f, encoding: .utf8) {
+            return ["granted": .granted, "denied": .denied][s.trimmingCharacters(in: .whitespacesAndNewlines)]
+        }
         guard let f = TCC.preflight else { return nil }
         switch f("kTCCServiceAudioCapture" as CFString, nil) {
         case 0: return .granted
